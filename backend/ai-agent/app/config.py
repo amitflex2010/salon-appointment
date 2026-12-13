@@ -1,0 +1,22 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    openai_api_key: str
+    openai_base_url: str | None = None
+    llm_model: str = "gpt-4o-mini"
+    llm_temperature: float = 0.1
+    mcp_server_url: str = "http://mcp-server:8001/mcp"
+    api_key: str
+    log_level: str = "INFO"
+    mcp_discovery_timeout_seconds: float = 10.0
+    llm_timeout_seconds: float = 30.0
+    agent_turn_timeout_seconds: float = 90.0
+    rate_limit_per_minute: int = 60
+    chat_rate_limit_per_minute: int = 15
+    max_request_body_bytes: int = 1048576
+
+
+settings = Settings()

@@ -1,0 +1,7 @@
+fastapi==0.116.2
+uvicorn[standard]==0.35.0
+langgraph==0.6.10
+langchain-openai==0.3.35
+langchain-mcp-adapters==0.1.9
+pydantic-settings==2.10.1
+mcp==1.30.0

@@ -1,0 +1,232 @@
+import logging
+from typing import Any
+
+from mcp.server import MCPServer
+
+from .api_client import booking_api
+from .config import settings
+from .validation import validate_date, validate_offset_datetime, validate_uuid
+
+logging.basicConfig(
+    level=getattr(logging, settings.log_level.upper(), logging.INFO),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger("salon.mcp")
+
+mcp = MCPServer(
+    "Salon Appointment MCP",
+    instructions=(
+        "Tools for the salon appointment booking system. "
+        "Always check live availability before offering a slot. "
+        "A booking is successful only when confirm_booking returns ok=true. Reschedules and cancellations require prepare_reschedule or prepare_cancellation followed by explicit confirmation through confirm_appointment_change. "
+        "Never claim a failed or unavailable operation succeeded. If a tool returns outcome_unknown=true, do not repeat the mutation; first retrieve the appointment or pending-action status."
+    ),
+)
+
+
+@mcp.tool()
+async def list_services() -> dict[str, Any]:
+    """List active salon services, including duration, buffer and price."""
+    return await booking_api.request("GET", "/services", authenticated=False)
+
+
+@mcp.tool()
+async def list_stylists(service_id: str | None = None) -> dict[str, Any]:
+    """List active stylists. Optionally filter by a service UUID."""
+    params = None
+    if service_id:
+        params = {"service_id": validate_uuid(service_id, "service_id")}
+    return await booking_api.request(
+        "GET", "/stylists", params=params, authenticated=False
+    )
+
+
+@mcp.tool()
+async def check_availability(
+    date: str,
+    service_ids: list[str],
+    stylist_id: str | None = None,
+) -> dict[str, Any]:
+    """Find current appointment slots. Date is YYYY-MM-DD; provide service UUIDs."""
+    normalized_date = validate_date(date)
+    if not service_ids:
+        raise ValueError("At least one service_id is required")
+    if len(service_ids) > 8:
+        raise ValueError("A maximum of 8 services can be checked at once")
+
+    params: list[tuple[str, str]] = [("date", normalized_date)]
+    for index, service_id in enumerate(service_ids):
+        params.append(("service_ids", validate_uuid(service_id, f"service_ids[{index}]")))
+    if stylist_id:
+        params.append(("stylist_id", validate_uuid(stylist_id, "stylist_id")))
+
+    return await booking_api.request(
+        "GET", "/availability", params=params, authenticated=False
+    )
+
+
+@mcp.tool()
+async def book_appointment(
+    customer_name: str,
+    customer_phone: str,
+    service_ids: list[str],
+    stylist_id: str,
+    start_at: str,
+    idempotency_key: str,
+    customer_email: str | None = None,
+) -> dict[str, Any]:
+    """
+    Create an appointment. Call only after the customer explicitly confirms
+    the displayed booking summary. start_at must include a timezone offset.
+    """
+    if not customer_name.strip():
+        raise ValueError("customer_name is required")
+    if not customer_phone.strip():
+        raise ValueError("customer_phone is required")
+    if not service_ids:
+        raise ValueError("At least one service_id is required")
+    if len(service_ids) > 8:
+        raise ValueError("A maximum of 8 services can be booked")
+    if len(idempotency_key.strip()) < 8:
+        raise ValueError("idempotency_key must contain at least 8 characters")
+
+    payload = {
+        "customer_name": customer_name.strip(),
+        "customer_phone": customer_phone.strip(),
+        "customer_email": customer_email,
+        "service_ids": [
+            validate_uuid(value, f"service_ids[{index}]")
+            for index, value in enumerate(service_ids)
+        ],
+        "stylist_id": validate_uuid(stylist_id, "stylist_id"),
+        "start_at": validate_offset_datetime(start_at, "start_at"),
+        "idempotency_key": idempotency_key.strip(),
+    }
+    return await booking_api.request(
+        "POST", "/appointments", json_body=payload, authenticated=True
+    )
+
+
+@mcp.tool()
+async def get_appointment(appointment_id: str) -> dict[str, Any]:
+    """Retrieve an appointment by its UUID."""
+    appointment_id = validate_uuid(appointment_id, "appointment_id")
+    return await booking_api.request(
+        "GET", f"/appointments/{appointment_id}", authenticated=True
+    )
+
+
+@mcp.tool()
+async def reschedule_appointment(appointment_id: str, new_start_at: str) -> dict[str, Any]:
+    """Reschedule an appointment; new_start_at must include a timezone offset."""
+    appointment_id = validate_uuid(appointment_id, "appointment_id")
+    payload = {
+        "new_start_at": validate_offset_datetime(new_start_at, "new_start_at")
+    }
+    return await booking_api.request(
+        "PATCH", f"/appointments/{appointment_id}/reschedule",
+        json_body=payload, authenticated=True
+    )
+
+
+@mcp.tool()
+async def cancel_appointment(
+    appointment_id: str,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Cancel an appointment with an optional reason."""
+    appointment_id = validate_uuid(appointment_id, "appointment_id")
+    return await booking_api.request(
+        "POST", f"/appointments/{appointment_id}/cancel",
+        json_body={"reason": reason}, authenticated=True
+    )
+
+
+
+
+@mcp.tool()
+async def prepare_booking(
+    thread_id: str,
+    customer_name: str,
+    customer_phone: str,
+    service_ids: list[str],
+    stylist_id: str,
+    start_at: str,
+    customer_email: str | None = None,
+) -> dict[str, Any]:
+    """Prepare an immutable pending booking and return its summary. Never execute booking here."""
+    payload = {
+        "thread_id": thread_id,
+        "customer_name": customer_name,
+        "customer_phone": customer_phone,
+        "customer_email": customer_email,
+        "service_ids": service_ids,
+        "stylist_id": validate_uuid(stylist_id, "stylist_id"),
+        "start_at": validate_offset_datetime(start_at, "start_at"),
+    }
+    return await booking_api.request(
+        "POST", "/pending-actions/booking", json_body=payload, authenticated=True
+    )
+
+
+@mcp.tool()
+async def confirm_booking(
+    action_id: str,
+    thread_id: str,
+    confirmation_token: str,
+) -> dict[str, Any]:
+    """Execute only the exact pending booking after the chat API explicitly enables confirmation."""
+    action_id = validate_uuid(action_id, "action_id")
+    return await booking_api.request(
+        "POST", f"/pending-actions/{action_id}/confirm",
+        json_body={"thread_id": thread_id, "confirmation_token": confirmation_token},
+        authenticated=True,
+    )
+
+
+@mcp.tool()
+async def reject_booking(
+    action_id: str,
+    thread_id: str,
+    confirmation_token: str,
+) -> dict[str, Any]:
+    """Reject a pending booking without creating an appointment."""
+    action_id = validate_uuid(action_id, "action_id")
+    return await booking_api.request(
+        "POST", f"/pending-actions/{action_id}/reject",
+        json_body={"thread_id": thread_id, "confirmation_token": confirmation_token},
+        authenticated=True,
+    )
+
+
+@mcp.tool()
+async def prepare_reschedule(thread_id: str, appointment_id: str, new_start_at: str) -> dict[str, Any]:
+    """Prepare a reschedule for explicit customer approval; new_start_at must include timezone."""
+    payload = {"thread_id": thread_id, "appointment_id": validate_uuid(appointment_id, "appointment_id"),
+               "new_start_at": validate_offset_datetime(new_start_at, "new_start_at")}
+    return await booking_api.request("POST", "/pending-actions/reschedule", json_body=payload, authenticated=True)
+
+
+@mcp.tool()
+async def prepare_cancellation(thread_id: str, appointment_id: str, reason: str | None = None) -> dict[str, Any]:
+    """Prepare an appointment cancellation for explicit customer approval."""
+    payload = {"thread_id": thread_id, "appointment_id": validate_uuid(appointment_id, "appointment_id"), "reason": reason}
+    return await booking_api.request("POST", "/pending-actions/cancellation", json_body=payload, authenticated=True)
+
+
+@mcp.tool()
+async def confirm_appointment_change(action_id: str, thread_id: str, confirmation_token: str) -> dict[str, Any]:
+    """Execute a prepared reschedule or cancellation after explicit approval."""
+    action_id = validate_uuid(action_id, "action_id")
+    return await booking_api.request("POST", f"/pending-actions/{action_id}/confirm-change",
+        json_body={"thread_id": thread_id, "confirmation_token": confirmation_token}, authenticated=True)
+
+
+if __name__ == "__main__":
+    mcp.run(
+        transport="streamable-http",
+        host=settings.mcp_host,
+        port=settings.mcp_port,
+        stateless_http=True,
+        json_response=True,
+    )

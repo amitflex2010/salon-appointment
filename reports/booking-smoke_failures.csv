@@ -1,0 +1,4 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+GET,GET /stylists,HTTPError('429 Client Error: Too Many Requests for url: GET /stylists'),105,2026-12-13T17:07:51Z,2026-12-13T17:08:41Z
+GET,GET /services,HTTPError('429 Client Error: Too Many Requests for url: GET /services'),189,2026-12-13T17:07:52Z,2026-12-13T17:08:41Z
+GET,GET /availability,HTTPError('429 Client Error: Too Many Requests for url: GET /availability'),75,2026-12-13T17:07:51Z,2026-12-13T17:08:40Z

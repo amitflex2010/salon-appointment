@@ -1,0 +1,2 @@
+Sprint 4 smoke tests are documented in README. Run integration tests only after
+Docker services, the model provider, and MCP server are configured.
