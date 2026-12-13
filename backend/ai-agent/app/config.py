@@ -17,6 +17,16 @@ class Settings(BaseSettings):
     rate_limit_per_minute: int = 60
     chat_rate_limit_per_minute: int = 15
     max_request_body_bytes: int = 1048576
+    web_chat_enabled: bool = False
+    # Unset derives the signing key from api_key.
+    web_session_secret: str | None = None
+    web_session_hours: int = 12
+    redis_url: str | None = None
+    # Plain libpq URL (postgresql://...). Unset keeps state in process memory.
+    agent_database_url: str | None = None
+    agent_db_pool_size: int = 10
+    agent_db_timeout_seconds: float = 5.0
+    agent_max_concurrent_turns: int = 20
 
 
 settings = Settings()

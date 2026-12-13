@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS appointments (
     idempotency_key VARCHAR(120) UNIQUE,
     cancellation_reason TEXT,
     calendar_event_id TEXT,
+    booking_reference VARCHAR(12) NOT NULL DEFAULT upper(encode(gen_random_bytes(5), 'hex')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK (end_at > start_at)
@@ -99,6 +100,8 @@ ALTER TABLE appointments
     )
     WHERE (status IN ('PENDING', 'CONFIRMED'));
 
+CREATE UNIQUE INDEX IF NOT EXISTS ux_appointments_booking_reference
+    ON appointments(booking_reference);
 CREATE INDEX IF NOT EXISTS ix_appointments_start_at ON appointments(start_at);
 CREATE INDEX IF NOT EXISTS ix_appointments_customer ON appointments(customer_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS ix_appointments_stylist_start ON appointments(stylist_id, start_at);
@@ -161,3 +164,24 @@ CREATE INDEX IF NOT EXISTS ix_pending_actions_thread_status
     ON pending_actions(thread_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS ix_pending_actions_expiry
     ON pending_actions(status, expires_at);
+
+
+-- Sprint 5.4: customer email queue.
+CREATE TABLE IF NOT EXISTS notifications (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    appointment_id UUID NOT NULL REFERENCES appointments(id) ON DELETE CASCADE,
+    kind VARCHAR(20) NOT NULL
+        CHECK (kind IN ('CONFIRMATION', 'RESCHEDULE', 'CANCELLATION', 'REMINDER')),
+    recipient VARCHAR(255) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'PROCESSING', 'SENT', 'FAILED', 'CANCELLED', 'SKIPPED')),
+    due_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TIMESTAMPTZ,
+    sent_at TIMESTAMPTZ,
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_notifications_due
+    ON notifications(status, due_at) WHERE status IN ('PENDING', 'PROCESSING');
+CREATE INDEX IF NOT EXISTS ix_notifications_appointment ON notifications(appointment_id);

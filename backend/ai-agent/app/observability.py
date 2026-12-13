@@ -1,7 +1,7 @@
 """Request protection and structured observability middleware.
 
-The in-process limiter is suitable for a single-replica POC. Use a shared Redis
-limiter before running multiple agent replicas.
+The in-process limiter is shared through Redis when redis_url is set, and falls back to
+per-process counting when it is not set or Redis is unreachable.
 """
 from __future__ import annotations
 import hashlib, json, logging, re, time
@@ -12,6 +12,7 @@ from uuid import uuid4
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from .rate_limit import RedisRateLimiter
 
 class JsonFormatter(logging.Formatter):
     def format(self, record):
@@ -29,14 +30,20 @@ def configure_json_logging(level):
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
 
 class RequestProtectionMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, *, default_limit=60, default_window=60, mutation_limit=20, chat_limit=15, max_body_bytes=1048576):
+    def __init__(self, app, *, default_limit=60, default_window=60, mutation_limit=20, chat_limit=15, max_body_bytes=1048576, redis_url=None, redis_prefix='ai-agent'):
         super().__init__(app); self.default_limit=max(1,default_limit); self.default_window=max(1,default_window)
         self.mutation_limit=max(1,mutation_limit); self.chat_limit=max(1,chat_limit); self.max_body_bytes=max(1024,max_body_bytes)
         self._hits={}; self._lock=Lock(); self._logger=logging.getLogger("salon.http")
+        self._shared=RedisRateLimiter(redis_url,redis_prefix) if redis_url else None
+    async def _check(self,key,limit):
+        if self._shared:
+            result=await self._shared.allow(key,limit,self.default_window)
+            if result is not None: return result
+        return self._allow(key,time.monotonic(),limit)
     def _limit_for(self, request):
         path=request.url.path
         if path.startswith("/health/") or request.method=="OPTIONS": return "exempt",0
-        if path=="/chat": return "chat",self.chat_limit
+        if path in ("/chat","/web/chat"): return "chat",self.chat_limit
         if request.method in {"POST","PATCH","PUT","DELETE"}: return "mutation",self.mutation_limit
         return "default",self.default_limit
     def _allow(self,key,now,limit):
@@ -68,8 +75,9 @@ class RequestProtectionMiddleware(BaseHTTPMiddleware):
             else:
                 scope,limit=self._limit_for(request)
                 if scope!="exempt":
-                    key=request.headers.get("x-api-key",""); principal=hashlib.sha256(key.encode()).hexdigest()[:16] if key else ip
-                    allowed,retry=self._allow(f"{scope}:{principal}:{ip}",time.monotonic(),limit)
+                    # Public web routes are limited by address: a made-up key header must not open a new bucket.
+                    key="" if path.startswith("/web/") else request.headers.get("x-api-key",""); principal=hashlib.sha256(key.encode()).hexdigest()[:16] if key else ip
+                    allowed,retry=await self._check(f"{scope}:{principal}:{ip}",limit)
                     if not allowed:
                         response=JSONResponse({"detail":"Rate limit exceeded. Please retry later.","error_code":"RATE_LIMIT_EXCEEDED","retryable":True,"correlation_id":cid},status_code=429,headers={"Retry-After":str(retry)})
                     else: response=await call_next(request)

@@ -9,6 +9,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from .config import settings
+from .phone import same_phone
+from .notifications import queue_notifications
 from .models import (
     Service, Stylist, StaffService, StaffSchedule, StaffLeave,
     Appointment, AppointmentService, Customer, SalonSetting, OutboxEvent
@@ -98,6 +100,82 @@ def has_conflict(db: Session, stylist_id: UUID, start_at: datetime, end_at: date
     return leave is not None
 
 
+def earliest_bookable() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(minutes=settings.booking_min_notice_minutes)
+
+
+def latest_bookable_date(db: Session) -> date:
+    today = datetime.now(get_timezone(db)).date()
+    return today + timedelta(days=settings.booking_max_days_ahead)
+
+
+def check_booking_window(db: Session, start_at: datetime) -> None:
+    if start_at <= earliest_bookable():
+        raise DomainError(409, "Requested time is in the past or too soon to book")
+    if start_at.astimezone(get_timezone(db)).date() > latest_bookable_date(db):
+        raise DomainError(409, f"Bookings open at most {settings.booking_max_days_ahead} days ahead")
+
+
+def check_changeable(appointment: Appointment) -> None:
+    if appointment.status not in ACTIVE_STATUSES:
+        raise DomainError(409, "Only active appointments can be changed")
+    cutoff = datetime.now(timezone.utc) + timedelta(minutes=settings.change_cutoff_minutes)
+    if appointment.start_at <= cutoff:
+        raise DomainError(409, "This appointment has started or is too close to change. Please contact the salon.")
+
+
+def find_customer_appointment(db: Session, booking_reference: str, phone: str) -> Appointment:
+    appointment = db.scalar(select(Appointment).where(
+        Appointment.booking_reference == booking_reference.strip().upper()
+    ))
+    customer = db.get(Customer, appointment.customer_id) if appointment else None
+    # One message for both cases, so references cannot be probed.
+    if not customer or not same_phone(customer.phone, phone):
+        raise DomainError(404, "No appointment matches that reference and phone number")
+    return appointment
+
+
+def describe_appointment(db: Session, appointment: Appointment) -> dict:
+    tz = get_timezone(db)
+    rows = list(db.scalars(select(AppointmentService).where(
+        AppointmentService.appointment_id == appointment.id
+    ).order_by(AppointmentService.service_name)))
+    stylist = db.get(Stylist, appointment.stylist_id)
+    try:
+        check_changeable(appointment)
+        can_change = True
+    except DomainError:
+        can_change = False
+    return {
+        "booking_reference": appointment.booking_reference,
+        "status": appointment.status,
+        "services": [row.service_name for row in rows],
+        "service_ids": [str(row.service_id) for row in rows],
+        "stylist_name": stylist.name if stylist else None,
+        "stylist_id": str(appointment.stylist_id),
+        "start_at": appointment.start_at.astimezone(tz).isoformat(),
+        "end_at": appointment.end_at.astimezone(tz).isoformat(),
+        "total_amount": str(appointment.total_amount),
+        "can_change": can_change,
+    }
+
+
+def find_next_availability(db: Session, from_date: date, service_ids: list[UUID],
+                           stylist_id: UUID | None = None, days: int = 14,
+                           slots_per_day: int = 6) -> list[dict]:
+    """The first few days with free slots, for when the wanted day is full."""
+    found = []
+    first = max(from_date, datetime.now(get_timezone(db)).date())
+    for offset in range(days):
+        day = first + timedelta(days=offset)
+        slots = find_availability(db, day, service_ids, stylist_id)
+        if slots:
+            found.append({"date": day, "slots": slots[:slots_per_day]})
+        if len(found) == 3:
+            break
+    return found
+
+
 def calculate_end(start_at: datetime, services: list[Service]) -> datetime:
     total_minutes, _, _ = service_totals(services)
     return start_at + timedelta(minutes=total_minutes)
@@ -116,6 +194,9 @@ def find_availability(db: Session, requested_date: date, service_ids: list[UUID]
     stylists = list(db.scalars(stylist_query.order_by(Stylist.name)))
 
     results = []
+    if requested_date > latest_bookable_date(db):
+        return results
+    earliest = earliest_bookable()
     for stylist in stylists:
         if not stylist_can_perform(db, stylist.id, services):
             continue
@@ -129,7 +210,7 @@ def find_availability(db: Session, requested_date: date, service_ids: list[UUID]
             closing = datetime.combine(requested_date, schedule.end_time, tzinfo=tz)
             while current + timedelta(minutes=total_minutes) <= closing:
                 end_at = current + timedelta(minutes=total_minutes)
-                if not has_conflict(db, stylist.id, current, end_at):
+                if current > earliest and not has_conflict(db, stylist.id, current, end_at):
                     results.append({
                         "stylist_id": stylist.id,
                         "stylist_name": stylist.name,
@@ -150,6 +231,7 @@ def _appointment_event_payload(db: Session, appointment: Appointment, customer: 
     )))
     return {
         "appointment_id": str(appointment.id),
+        "booking_reference": appointment.booking_reference,
         "stylist_id": str(appointment.stylist_id),
         "stylist_name": stylist.name if stylist else None,
         "calendar_id": stylist.google_calendar_id if stylist else None,
@@ -178,7 +260,7 @@ def _same_idempotent_booking(db: Session, existing: Appointment, payload) -> boo
         and existing.start_at == payload.start_at.astimezone(timezone.utc)
         and existing_service_ids == requested_service_ids
         and existing_customer
-        and existing_customer.phone == payload.customer_phone
+        and same_phone(existing_customer.phone, payload.customer_phone)
         and existing_customer.name == payload.customer_name
         and (
             payload.customer_email is None
@@ -207,6 +289,7 @@ def create_appointment(db: Session, payload) -> Appointment:
 
         start_at = payload.start_at.astimezone(timezone.utc)
         end_at = calculate_end(start_at, services)
+        check_booking_window(db, start_at)
         if not is_within_schedule(db, stylist.id, start_at, end_at):
             raise DomainError(409, "Requested time is outside the stylist's working hours")
         if has_conflict(db, stylist.id, start_at, end_at):
@@ -277,6 +360,7 @@ def create_appointment(db: Session, payload) -> Appointment:
             event_type="APPOINTMENT_CONFIRMED",
             payload=_appointment_event_payload(db, appointment, customer, "APPOINTMENT_CONFIRMED")
         ))
+        queue_notifications(db, appointment, customer, "CONFIRMATION")
         db.commit()
         db.refresh(appointment)
         return appointment
@@ -306,14 +390,14 @@ def create_appointment(db: Session, payload) -> Appointment:
         raise
 
 
-def reschedule_appointment(db: Session, appointment_id: UUID, new_start_at: datetime) -> Appointment:
+def reschedule_appointment(db: Session, appointment_id: UUID, new_start_at: datetime,
+                           commit: bool = True) -> Appointment:
     appointment = db.scalar(
         select(Appointment).where(Appointment.id == appointment_id).with_for_update()
     )
     if not appointment:
         raise DomainError(404, "Appointment not found")
-    if appointment.status not in ACTIVE_STATUSES:
-        raise DomainError(409, "Only active appointments can be rescheduled")
+    check_changeable(appointment)
 
     service_rows = list(db.scalars(select(AppointmentService).where(
         AppointmentService.appointment_id == appointment.id
@@ -322,6 +406,7 @@ def reschedule_appointment(db: Session, appointment_id: UUID, new_start_at: date
     total_minutes = sum(x.duration_minutes + x.buffer_minutes for x in service_rows)
     start_at = new_start_at.astimezone(timezone.utc)
     end_at = start_at + timedelta(minutes=total_minutes)
+    check_booking_window(db, start_at)
     if not is_within_schedule(db, appointment.stylist_id, start_at, end_at):
         raise DomainError(409, "Requested time is outside the stylist's working hours")
     if has_conflict(db, appointment.stylist_id, start_at, end_at, appointment.id):
@@ -336,8 +421,12 @@ def reschedule_appointment(db: Session, appointment_id: UUID, new_start_at: date
         event_type="APPOINTMENT_RESCHEDULED",
         payload=_appointment_event_payload(db, appointment, customer, "APPOINTMENT_RESCHEDULED")
     ))
+    queue_notifications(db, appointment, customer, "RESCHEDULE")
     try:
-        db.commit()
+        # Flush first so a slot conflict surfaces here even when the caller commits.
+        db.flush()
+        if commit:
+            db.commit()
         db.refresh(appointment)
         return appointment
     except IntegrityError as exc:
@@ -345,14 +434,16 @@ def reschedule_appointment(db: Session, appointment_id: UUID, new_start_at: date
         raise DomainError(409, "That slot was just booked. Please choose another time.") from exc
 
 
-def cancel_appointment(db: Session, appointment_id: UUID, reason: str | None) -> Appointment:
-    appointment = db.get(Appointment, appointment_id)
+def cancel_appointment(db: Session, appointment_id: UUID, reason: str | None,
+                       commit: bool = True) -> Appointment:
+    appointment = db.scalar(
+        select(Appointment).where(Appointment.id == appointment_id).with_for_update()
+    )
     if not appointment:
         raise DomainError(404, "Appointment not found")
     if appointment.status == "CANCELLED":
         return appointment
-    if appointment.status == "COMPLETED":
-        raise DomainError(409, "Completed appointments cannot be cancelled")
+    check_changeable(appointment)
     appointment.status = "CANCELLED"
     appointment.cancellation_reason = reason
     appointment.updated_at = datetime.now(timezone.utc)
@@ -364,6 +455,9 @@ def cancel_appointment(db: Session, appointment_id: UUID, reason: str | None) ->
         event_type="APPOINTMENT_CANCELLED",
         payload=payload
     ))
-    db.commit()
+    queue_notifications(db, appointment, customer, "CANCELLATION")
+    db.flush()
+    if commit:
+        db.commit()
     db.refresh(appointment)
     return appointment

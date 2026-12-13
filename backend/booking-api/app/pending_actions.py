@@ -21,6 +21,9 @@ from .services import (
     is_within_schedule,
     calculate_end,
     has_conflict,
+    check_booking_window,
+    check_changeable,
+    describe_appointment,
 )
 
 TOKEN_TTL_MINUTES = 5
@@ -41,6 +44,7 @@ def prepare_booking_action(db: Session, thread_id: str, booking: AppointmentCrea
 
     start_at = booking.start_at.astimezone(timezone.utc)
     end_at = calculate_end(start_at, services)
+    check_booking_window(db, start_at)
     if not is_within_schedule(db, stylist.id, start_at, end_at):
         raise DomainError(409, "Requested time is outside the stylist's working hours")
     if has_conflict(db, stylist.id, start_at, end_at):
@@ -82,6 +86,7 @@ def prepare_booking_action(db: Session, thread_id: str, booking: AppointmentCrea
         "summary": {
             "customer_name": booking.customer_name,
             "customer_phone": booking.customer_phone,
+            "customer_email": booking.customer_email,
             "services": [{"id": str(s.id), "name": s.name} for s in services],
             "stylist": stylist.name,
             "stylist_id": str(stylist.id),
@@ -156,6 +161,7 @@ def _appointment_result(appointment: Appointment | None) -> dict:
         return {}
     return {
         "booking_id": str(appointment.id),
+        "booking_reference": appointment.booking_reference,
         "status": appointment.status,
         "start_at": appointment.start_at.isoformat(),
         "end_at": appointment.end_at.isoformat(),
@@ -168,8 +174,7 @@ def _prepare_appointment_action(db: Session, thread_id: str, action_type: str,
     appointment = db.scalar(select(Appointment).where(Appointment.id == appointment_id))
     if not appointment:
         raise DomainError(404, "Appointment not found")
-    if appointment.status not in ("PENDING", "CONFIRMED"):
-        raise DomainError(409, "Only active appointments can be changed")
+    check_changeable(appointment)
     if action_type == "RESCHEDULE":
         new_start = datetime.fromisoformat(payload["new_start_at"]).astimezone(timezone.utc)
         service_rows = list(db.scalars(select(AppointmentService).where(
@@ -177,6 +182,7 @@ def _prepare_appointment_action(db: Session, thread_id: str, action_type: str,
         )))
         total_minutes = sum(row.duration_minutes + row.buffer_minutes for row in service_rows)
         new_end = new_start + timedelta(minutes=total_minutes)
+        check_booking_window(db, new_start)
         if not is_within_schedule(db, appointment.stylist_id, new_start, new_end):
             raise DomainError(409, "Requested time is outside the stylist's working hours")
         if has_conflict(db, appointment.stylist_id, new_start, new_end, appointment.id):
@@ -199,7 +205,10 @@ def _prepare_appointment_action(db: Session, thread_id: str, action_type: str,
         "ok": True, "action_id": str(action.id), "confirmation_token": token,
         "action_type": action_type, "status": action.status,
         "expires_at": action.expires_at.isoformat(),
-        "summary": {"appointment_id": str(appointment.id), **payload},
+        "summary": {
+            "appointment_id": str(appointment.id), **payload,
+            "current": describe_appointment(db, appointment),
+        },
         "instruction": "Show this summary and obtain explicit customer confirmation. Never reveal the confirmation token.",
     }
 
@@ -241,10 +250,14 @@ def confirm_appointment_action(db: Session, action_id: UUID, thread_id: str, tok
         raise DomainError(409, "Pending action payload integrity check failed")
     payload = action.action_payload
     if action.action_type == "RESCHEDULE":
+        # commit=False: the change and the action's status are saved together,
+        # while this action's row lock is still held.
         appointment = reschedule_appointment(db, UUID(payload["appointment_id"]),
-                                             datetime.fromisoformat(payload["new_start_at"]))
+                                             datetime.fromisoformat(payload["new_start_at"]),
+                                             commit=False)
     elif action.action_type == "CANCEL":
-        appointment = cancel_appointment(db, UUID(payload["appointment_id"]), payload.get("reason"))
+        appointment = cancel_appointment(db, UUID(payload["appointment_id"]), payload.get("reason"),
+                                         commit=False)
     else:
         raise DomainError(422, "Unsupported pending action type")
     action.status = "EXECUTED"
@@ -254,5 +267,6 @@ def confirm_appointment_action(db: Session, action_id: UUID, thread_id: str, tok
     action.appointment_id = appointment.id
     db.commit()
     return {"ok": True, "status": "EXECUTED", "action_type": action.action_type,
+            "booking_reference": appointment.booking_reference,
             "appointment_id": str(appointment.id), "appointment_status": appointment.status,
             "start_at": appointment.start_at.isoformat(), "end_at": appointment.end_at.isoformat()}

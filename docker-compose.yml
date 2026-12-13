@@ -38,11 +38,19 @@ services:
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
       MUTATION_RATE_LIMIT_PER_MINUTE: ${MUTATION_RATE_LIMIT_PER_MINUTE:-20}
       MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-1048576}
+      REDIS_URL: redis://redis:6379/0
+      DEFAULT_COUNTRY_CODE: ${DEFAULT_COUNTRY_CODE:-91}
+      BOOKING_MIN_NOTICE_MINUTES: ${BOOKING_MIN_NOTICE_MINUTES:-0}
+      BOOKING_MAX_DAYS_AHEAD: ${BOOKING_MAX_DAYS_AHEAD:-90}
+      CHANGE_CUTOFF_MINUTES: ${CHANGE_CUTOFF_MINUTES:-0}
+      REMINDER_HOURS_BEFORE: ${REMINDER_HOURS_BEFORE:-24}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')"]
       interval: 15s
@@ -100,7 +108,7 @@ services:
   ai-agent:
     build:
       context: ./backend/ai-agent
-    container_name: salon-ai-agent
+    # No container_name, so the service can be scaled to several replicas.
     restart: unless-stopped
     environment:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in .env}
@@ -116,17 +124,58 @@ services:
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
       CHAT_RATE_LIMIT_PER_MINUTE: ${CHAT_RATE_LIMIT_PER_MINUTE:-15}
       MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-1048576}
+      REDIS_URL: redis://redis:6379/0
+      WEB_CHAT_ENABLED: ${WEB_CHAT_ENABLED:-true}
+      WEB_SESSION_SECRET: ${WEB_SESSION_SECRET:-}
+      AGENT_DATABASE_URL: postgresql://${POSTGRES_USER:-salon_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-salon_db}
     ports:
-      - "127.0.0.1:8002:8002"
+      # One port per replica: use a range such as 8002-8003 when scaling.
+      - "127.0.0.1:${AI_AGENT_PORTS:-8002}:8002"
     depends_on:
       mcp-server:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/live')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/ready')"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 20s
+
+  # Rate-limit counters only; they are short-lived, so nothing is persisted.
+  redis:
+    image: redis:7-alpine
+    container_name: salon-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "volatile-ttl"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  web:
+    build:
+      context: ./frontend
+    container_name: salon-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:8080"
+    depends_on:
+      ai-agent:
+        condition: service_healthy
+
+  # Local mail catcher for trying notifications: docker compose --profile mail up -d
+  mailpit:
+    image: axllent/mailpit:latest
+    profiles: ["mail"]
+    container_name: salon-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
 
 volumes:
   postgres_data:

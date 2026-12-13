@@ -1,0 +1,107 @@
+{
+  "id": "salonEmailNotify",
+  "name": "Salon - Email Notifications",
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [ { "field": "minutes", "minutesInterval": 1 } ] } },
+      "id": "n1",
+      "name": "Every Minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://booking-api:8000/internal/notifications/claim",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"batch_size\": 8, \"lease_seconds\": 300 }",
+        "options": { "timeout": 15000 }
+      },
+      "id": "n2",
+      "name": "Claim Notifications",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300],
+      "credentials": { "httpHeaderAuth": { "id": "salonApiHeader", "name": "Salon Booking API Header Auth" } }
+    },
+    {
+      "parameters": { "fieldToSplitOut": "notifications", "options": {} },
+      "id": "n3",
+      "name": "Split Notifications",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "salon@example.com",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": { "appendAttribution": false }
+      },
+      "id": "n4",
+      "name": "Send Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [900, 300],
+      "onError": "continueErrorOutput",
+      "credentials": { "smtp": { "id": "salonSmtp", "name": "Salon SMTP" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://booking-api:8000/internal/notifications/{{ $('Split Notifications').item.json.id }}/sent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "n5",
+      "name": "Mark Sent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 200],
+      "credentials": { "httpHeaderAuth": { "id": "salonApiHeader", "name": "Salon Booking API Header Auth" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://booking-api:8000/internal/notifications/{{ $('Split Notifications').item.json.id }}/failed",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ error: String($json.error?.message || $json.error || 'send failed').slice(0, 500) }) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "n6",
+      "name": "Mark Failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 420],
+      "credentials": { "httpHeaderAuth": { "id": "salonApiHeader", "name": "Salon Booking API Header Auth" } }
+    }
+  ],
+  "connections": {
+    "Every Minute": { "main": [ [ { "node": "Claim Notifications", "type": "main", "index": 0 } ] ] },
+    "Claim Notifications": { "main": [ [ { "node": "Split Notifications", "type": "main", "index": 0 } ] ] },
+    "Split Notifications": { "main": [ [ { "node": "Send Email", "type": "main", "index": 0 } ] ] },
+    "Send Email": {
+      "main": [
+        [ { "node": "Mark Sent", "type": "main", "index": 0 } ],
+        [ { "node": "Mark Failed", "type": "main", "index": 0 } ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "tags": []
+}

@@ -66,6 +66,33 @@ async def check_availability(
 
 
 @mcp.tool()
+async def find_next_availability(
+    from_date: str,
+    service_ids: list[str],
+    stylist_id: str | None = None,
+) -> dict[str, Any]:
+    """Find the next days with free slots, when the wanted day has none. from_date is YYYY-MM-DD."""
+    params: list[tuple[str, str]] = [("from_date", validate_date(from_date))]
+    for index, service_id in enumerate(service_ids):
+        params.append(("service_ids", validate_uuid(service_id, f"service_ids[{index}]")))
+    if stylist_id:
+        params.append(("stylist_id", validate_uuid(stylist_id, "stylist_id")))
+    return await booking_api.request(
+        "GET", "/availability/next", params=params, authenticated=False
+    )
+
+
+@mcp.tool()
+async def find_my_appointment(booking_reference: str, customer_phone: str) -> dict[str, Any]:
+    """Show a customer's appointment. Needs both the booking reference and the phone number used to book."""
+    return await booking_api.request(
+        "POST", "/appointments/lookup",
+        json_body={"booking_reference": booking_reference, "customer_phone": customer_phone},
+        authenticated=True,
+    )
+
+
+@mcp.tool()
 async def book_appointment(
     customer_name: str,
     customer_phone: str,
@@ -200,17 +227,21 @@ async def reject_booking(
 
 
 @mcp.tool()
-async def prepare_reschedule(thread_id: str, appointment_id: str, new_start_at: str) -> dict[str, Any]:
+async def prepare_reschedule(thread_id: str, booking_reference: str, customer_phone: str,
+                             new_start_at: str) -> dict[str, Any]:
     """Prepare a reschedule for explicit customer approval; new_start_at must include timezone."""
-    payload = {"thread_id": thread_id, "appointment_id": validate_uuid(appointment_id, "appointment_id"),
+    payload = {"thread_id": thread_id, "booking_reference": booking_reference,
+               "customer_phone": customer_phone,
                "new_start_at": validate_offset_datetime(new_start_at, "new_start_at")}
     return await booking_api.request("POST", "/pending-actions/reschedule", json_body=payload, authenticated=True)
 
 
 @mcp.tool()
-async def prepare_cancellation(thread_id: str, appointment_id: str, reason: str | None = None) -> dict[str, Any]:
+async def prepare_cancellation(thread_id: str, booking_reference: str, customer_phone: str,
+                               reason: str | None = None) -> dict[str, Any]:
     """Prepare an appointment cancellation for explicit customer approval."""
-    payload = {"thread_id": thread_id, "appointment_id": validate_uuid(appointment_id, "appointment_id"), "reason": reason}
+    payload = {"thread_id": thread_id, "booking_reference": booking_reference,
+               "customer_phone": customer_phone, "reason": reason}
     return await booking_api.request("POST", "/pending-actions/cancellation", json_body=payload, authenticated=True)
 
 

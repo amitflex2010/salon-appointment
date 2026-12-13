@@ -196,3 +196,8 @@ See `backend/booking-api/README-sprint4.1.md` for lifecycle details and test sce
 ## Sprint 4.2 – Appointment lifecycle
 
 Sprint 4.2 adds thread-bound pending reschedule and cancellation actions. Apply `database/migrations/005_sprint4_2_appointment_lifecycle.sql` to existing Sprint 4.1 databases, rebuild `booking-api`, `mcp-server`, and `ai-agent`, and see `backend/booking-api/README-sprint4.2.md` for integration test setup. Tests require a dedicated disposable PostgreSQL database configured with `TEST_DATABASE_URL`; they drop and recreate its tables. Never use your normal application database for the test suite.
+
+
+## Persistent state and replicas
+
+Agent conversations are stored in PostgreSQL and rate limits in Redis. See `docs/persistent-state.md` for upgrade steps, running replicas and open items.

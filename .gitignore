@@ -6,3 +6,9 @@ __pycache__/
 .coverage
 htmlcov/
 .DS_Store
+# Added by code-review-graph
+.code-review-graph/
+
+# Front end
+node_modules/
+frontend/dist/

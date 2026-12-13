@@ -11,6 +11,12 @@ class Settings(BaseSettings):
     rate_limit_per_minute: int = 60
     mutation_rate_limit_per_minute: int = 20
     max_request_body_bytes: int = 1048576
+    redis_url: str | None = None
+    default_country_code: str = "91"
+    booking_min_notice_minutes: int = 0
+    booking_max_days_ahead: int = 90
+    change_cutoff_minutes: int = 0
+    reminder_hours_before: int = 24
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

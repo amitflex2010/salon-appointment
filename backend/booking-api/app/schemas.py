@@ -1,7 +1,10 @@
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .phone import normalize_phone
 
 
 class ServiceOut(BaseModel):
@@ -31,6 +34,16 @@ class SlotOut(BaseModel):
     total_amount: Decimal
 
 
+def valid_email(value: str | None) -> str | None:
+    """Blank means none. Rejects anything that could add recipients or headers."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    if not re.fullmatch(r'[^@\s,;<>"]+@[^@\s,;<>"]+\.[^@\s,;<>"]+', value):
+        raise ValueError("customer_email is not a valid email address")
+    return value
+
+
 class AppointmentCreate(BaseModel):
     customer_name: str = Field(min_length=2, max_length=150)
     customer_phone: str = Field(min_length=7, max_length=20)
@@ -39,6 +52,9 @@ class AppointmentCreate(BaseModel):
     stylist_id: UUID
     start_at: datetime
     idempotency_key: str = Field(min_length=8, max_length=120)
+
+    _phone = field_validator("customer_phone")(normalize_phone)
+    _email = field_validator("customer_email")(valid_email)
 
     @field_validator("start_at")
     @classmethod
@@ -72,6 +88,7 @@ class AppointmentOut(BaseModel):
     status: str
     total_amount: Decimal
     calendar_event_id: str | None = None
+    booking_reference: str
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
 
@@ -93,6 +110,8 @@ class PendingBookingRequest(BaseModel):
     thread_id: str = Field(min_length=8, max_length=100)
     customer_name: str = Field(min_length=2, max_length=150)
     customer_phone: str = Field(min_length=7, max_length=20)
+    _phone = field_validator("customer_phone")(normalize_phone)
+    _email = field_validator("customer_email")(valid_email)
     customer_email: str | None = Field(default=None, max_length=255)
     service_ids: list[UUID] = Field(min_length=1, max_length=8)
     stylist_id: UUID
@@ -110,9 +129,27 @@ class PendingActionConfirmation(BaseModel):
     thread_id: str = Field(min_length=8, max_length=100)
     confirmation_token: str = Field(min_length=32, max_length=200)
 
-class PendingRescheduleRequest(BaseModel):
+class AppointmentLookup(BaseModel):
+    booking_reference: str = Field(min_length=6, max_length=12)
+    customer_phone: str = Field(min_length=7, max_length=20)
+
+
+class ChangeTarget(BaseModel):
+    """Identify an appointment by internal ID, or as a customer would."""
     thread_id: str = Field(min_length=8, max_length=100)
-    appointment_id: UUID
+    appointment_id: UUID | None = None
+    booking_reference: str | None = Field(default=None, min_length=6, max_length=12)
+    customer_phone: str | None = Field(default=None, min_length=7, max_length=20)
+
+    @model_validator(mode="after")
+    def one_way_to_identify(self):
+        by_customer = bool(self.booking_reference and self.customer_phone)
+        if bool(self.appointment_id) == by_customer:
+            raise ValueError("Provide appointment_id, or booking_reference with customer_phone")
+        return self
+
+
+class PendingRescheduleRequest(ChangeTarget):
     new_start_at: datetime
 
     @field_validator("new_start_at")
@@ -123,7 +160,5 @@ class PendingRescheduleRequest(BaseModel):
         return value
 
 
-class PendingCancellationRequest(BaseModel):
-    thread_id: str = Field(min_length=8, max_length=100)
-    appointment_id: UUID
+class PendingCancellationRequest(ChangeTarget):
     reason: str | None = Field(default=None, max_length=500)

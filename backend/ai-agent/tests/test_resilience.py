@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.agent import AgentDependencyError, AgentExecutionTimeout
+from app.agent import AgentDependencyError, AgentExecutionTimeout, AgentReply
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def test_chat_returns_504_and_unknown_outcome_for_confirmation_timeout(client, m
 def test_chat_returns_success_and_correlation_id(client, monkeypatch):
     async def succeed(**kwargs):
         assert kwargs["correlation_id"]
-        return "Here are the available services."
+        return AgentReply("Here are the available services.")
 
     monkeypatch.setattr(main, "run_agent", succeed)
     response = client.post(
@@ -63,7 +63,7 @@ def test_chat_returns_success_and_correlation_id(client, monkeypatch):
 
 def test_invalid_correlation_id_is_replaced(client, monkeypatch):
     async def succeed(**kwargs):
-        return "Ready."
+        return AgentReply("Ready.")
 
     monkeypatch.setattr(main, "run_agent", succeed)
     response = client.post(

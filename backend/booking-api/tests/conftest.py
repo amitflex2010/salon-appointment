@@ -8,6 +8,8 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
 os.environ.setdefault("API_KEY", os.environ["API_KEY"])
 os.environ.setdefault("SALON_TIMEZONE", "Asia/Kolkata")
+# The suite makes many writes from one client; limiter behaviour has its own tests.
+os.environ.setdefault("MUTATION_RATE_LIMIT_PER_MINUTE", "10000")
 
 import pytest
 from fastapi.testclient import TestClient

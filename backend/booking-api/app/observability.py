@@ -1,7 +1,8 @@
 """Request protection and structured observability middleware.
 
 The in-process limiter is suitable for a single-replica POC. Use a shared Redis
-limiter before running multiple API replicas.
+limiter before running multiple API replicas. Set redis_url to share limits
+through Redis; without it, or while Redis is down, counting is per process.
 """
 from __future__ import annotations
 
@@ -18,6 +19,8 @@ from uuid import uuid4
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+
+from .rate_limit import RedisRateLimiter
 
 
 class JsonFormatter(logging.Formatter):
@@ -49,7 +52,8 @@ def configure_json_logging(level: str) -> None:
 class RequestProtectionMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, *, default_limit: int = 60, default_window: int = 60,
                  mutation_limit: int = 20, chat_limit: int = 15,
-                 max_body_bytes: int = 1_048_576):
+                 max_body_bytes: int = 1_048_576, redis_url: str | None = None,
+                 redis_prefix: str = "booking-api"):
         super().__init__(app)
         self.default_limit = max(1, default_limit)
         self.default_window = max(1, default_window)
@@ -59,6 +63,14 @@ class RequestProtectionMiddleware(BaseHTTPMiddleware):
         self._hits: dict[str, deque[float]] = {}
         self._lock = Lock()
         self._logger = logging.getLogger("salon.http")
+        self._shared = RedisRateLimiter(redis_url, redis_prefix) if redis_url else None
+
+    async def _check(self, key: str, limit: int) -> tuple[bool, int]:
+        if self._shared:
+            result = await self._shared.allow(key, limit, self.default_window)
+            if result is not None:
+                return result
+        return self._allow(key, time.monotonic(), limit)
 
     def _limit_for(self, request: Request) -> tuple[str, int]:
         path = request.url.path
@@ -116,7 +128,7 @@ class RequestProtectionMiddleware(BaseHTTPMiddleware):
                     # Never trust X-Forwarded-For here. Configure trusted-proxy handling explicitly at the edge.
                     api_key = request.headers.get("x-api-key", "")
                     principal = hashlib.sha256(api_key.encode()).hexdigest()[:16] if api_key else client_ip
-                    allowed, retry_after = self._allow(f"{scope}:{principal}:{client_ip}", time.monotonic(), limit)
+                    allowed, retry_after = await self._check(f"{scope}:{principal}:{client_ip}", limit)
                     if not allowed:
                         response = JSONResponse(
                             {"detail": "Rate limit exceeded. Please retry later.", "error_code": "RATE_LIMIT_EXCEEDED", "retryable": True, "correlation_id": correlation_id},

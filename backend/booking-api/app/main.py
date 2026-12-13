@@ -12,16 +12,19 @@ from .database import get_db
 from .models import Service, Stylist, Appointment, OutboxEvent
 from .schemas import (
     ServiceOut, StylistOut, SlotOut, AppointmentCreate,
-    AppointmentOut, RescheduleRequest, CancelRequest, PendingRescheduleRequest, PendingCancellationRequest, OutboxClaimRequest,
+    AppointmentOut, RescheduleRequest, CancelRequest, PendingRescheduleRequest, PendingCancellationRequest, OutboxClaimRequest, AppointmentLookup,
     OutboxCompleteRequest, OutboxRetryRequest, PendingBookingRequest, PendingActionConfirmation
 )
 from .security import require_api_key
+from .calendar_sync import calendar_instruction
+from .notifications import claim_notifications, mark_sent, mark_failed
 from .observability import RequestProtectionMiddleware, configure_json_logging
 from .pending_actions import (prepare_booking_action, confirm_booking_action, reject_booking_action,
     prepare_reschedule_action, prepare_cancellation_action, confirm_appointment_action)
 from .services import (
     DomainError, find_availability, create_appointment,
-    reschedule_appointment, cancel_appointment
+    reschedule_appointment, cancel_appointment,
+    find_next_availability, find_customer_appointment, describe_appointment
 )
 
 configure_json_logging(settings.log_level)
@@ -40,6 +43,7 @@ app.add_middleware(
     default_limit=settings.rate_limit_per_minute,
     mutation_limit=settings.mutation_rate_limit_per_minute,
     max_body_bytes=settings.max_request_body_bytes,
+    redis_url=settings.redis_url,
 )
 
 app.add_middleware(
@@ -100,6 +104,29 @@ def availability(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
+@app.get("/availability/next", tags=["booking"])
+def next_availability(
+    from_date: date,
+    service_ids: list[UUID] = Query(min_length=1, max_length=8),
+    stylist_id: UUID | None = None,
+    db: Session = Depends(get_db),
+):
+    try:
+        return find_next_availability(db, from_date, service_ids, stylist_id)
+    except DomainError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+# POST keeps the phone number out of URLs and access logs.
+@app.post("/appointments/lookup", tags=["booking"], dependencies=[Depends(require_api_key)])
+def lookup_appointment(payload: AppointmentLookup, db: Session = Depends(get_db)):
+    try:
+        appointment = find_customer_appointment(db, payload.booking_reference, payload.customer_phone)
+        return describe_appointment(db, appointment)
+    except DomainError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
 @app.post(
     "/appointments",
     response_model=AppointmentOut,
@@ -153,6 +180,30 @@ def cancel(appointment_id: UUID, payload: CancelRequest, db: Session = Depends(g
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
+@app.post("/internal/notifications/claim", tags=["internal integrations"],
+          dependencies=[Depends(require_api_key)])
+def claim_due_notifications(payload: OutboxClaimRequest, db: Session = Depends(get_db)):
+    return {"notifications": claim_notifications(db, payload.batch_size, payload.lease_seconds)}
+
+
+@app.post("/internal/notifications/{notification_id}/sent", tags=["internal integrations"],
+          dependencies=[Depends(require_api_key)])
+def notification_sent(notification_id: UUID, db: Session = Depends(get_db)):
+    result = mark_sent(db, notification_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    return {"status": result}
+
+
+@app.post("/internal/notifications/{notification_id}/failed", tags=["internal integrations"],
+          dependencies=[Depends(require_api_key)])
+def notification_failed(notification_id: UUID, payload: OutboxRetryRequest, db: Session = Depends(get_db)):
+    result = mark_failed(db, notification_id, payload.error)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    return {"status": result}
+
+
 # Internal integration endpoints. n8n calls these using the same X-API-Key header.
 @app.post(
     "/internal/outbox/claim",
@@ -177,6 +228,7 @@ def claim_outbox_events(payload: OutboxClaimRequest, db: Session = Depends(get_d
     return {"events": [
         {"id": str(event.id), "aggregate_id": str(event.aggregate_id),
          "event_type": event.event_type, "payload": event.payload,
+         "calendar": calendar_instruction(db, event.aggregate_id),
          "attempts": event.attempts}
         for event in events
     ]}
@@ -317,10 +369,16 @@ def reject_pending_booking(
 
 
 
+def _target_id(db: Session, payload) -> UUID:
+    if payload.appointment_id:
+        return payload.appointment_id
+    return find_customer_appointment(db, payload.booking_reference, payload.customer_phone).id
+
+
 @app.post("/pending-actions/reschedule", tags=["appointment lifecycle"], dependencies=[Depends(require_api_key)])
 def prepare_pending_reschedule(payload: PendingRescheduleRequest, db: Session = Depends(get_db)):
     try:
-        return prepare_reschedule_action(db, payload.thread_id, payload.appointment_id, payload.new_start_at)
+        return prepare_reschedule_action(db, payload.thread_id, _target_id(db, payload), payload.new_start_at)
     except DomainError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
@@ -328,7 +386,7 @@ def prepare_pending_reschedule(payload: PendingRescheduleRequest, db: Session = 
 @app.post("/pending-actions/cancellation", tags=["appointment lifecycle"], dependencies=[Depends(require_api_key)])
 def prepare_pending_cancellation(payload: PendingCancellationRequest, db: Session = Depends(get_db)):
     try:
-        return prepare_cancellation_action(db, payload.thread_id, payload.appointment_id, payload.reason)
+        return prepare_cancellation_action(db, payload.thread_id, _target_id(db, payload), payload.reason)
     except DomainError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
