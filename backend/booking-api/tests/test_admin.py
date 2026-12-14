@@ -157,3 +157,15 @@ def test_search_treats_wildcards_as_text(client, headers):
 def test_duplicate_service_name_is_a_conflict(client):
     body = {"name": "Classic Haircut", "category": "Hair", "duration_minutes": 30, "price": 100}
     assert client.post("/admin/services", headers=KEY, json=body).status_code == 409
+
+
+def test_dashboard_totals_leave_out_cancelled_bookings(client, headers):
+    _book(client, headers)
+    second = _book(client, headers, ahead=4, phone="9876500004", key="admin-key-0002")
+    client.post(f"/appointments/{second['id']}/cancel", headers=headers, json={})
+    report = client.get("/admin/reports", headers=KEY, params={
+        "from": _day(3).isoformat(), "to": _day(4).isoformat()}).json()
+    assert report["clients_total"] == 2 and report["active_stylists"] == 3 and report["active_services"] == 5
+    assert report["by_hour"] == [{"hour": 11, "count": 1}]
+    assert [d["revenue"] for d in report["by_day"]] == [500, 0]
+

@@ -140,9 +140,13 @@ export default function App() {
   const newest = messages.findLastIndex((m) => m.from === "bot");
 
   return (
-    <main>
-      <header>
-        <h1>Salon booking assistant</h1>
+    <main className="chat">
+      <div className="shell">
+      <header className="topbar">
+        <div>
+          <span className="brand">Salon.</span>
+          <h1>Salon booking assistant</h1>
+        </div>
         <span className="actions">
           <button type="button" className="link" onClick={() => setAccount(!account)}>
             {account ? "Back to chat" : "My account"}
@@ -153,6 +157,7 @@ export default function App() {
         </span>
       </header>
 
+      <div className="body">
       {account ? <Account /> : <>
 
       <div className="log" role="log" aria-live="polite">
@@ -196,6 +201,8 @@ export default function App() {
         <button type="submit" disabled={busy || !draft.trim()}>Send</button>
       </form>
       </>}
+      </div>
+      </div>
     </main>
   );
 }

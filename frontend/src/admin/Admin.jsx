@@ -1,37 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { formatDate, formatDateTime, formatPrice, formatTime, salonDate } from "../format.js";
 import { api, saveToken, savedToken } from "./api.js";
+import Dashboard from "./Dashboard.jsx";
+import { addDays, Problem, useData } from "./shared.jsx";
+import { Avatar, Icon, Status } from "./ui.jsx";
 
+const USER = "salon.admin.user";
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const atSalon = (local) => `${local}:00+05:30`; // <input type="datetime-local"> in salon time
-
-/** Loads data and offers a reload; `run` performs a change and then reloads. */
-function useData(load, deps) {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState("");
-  const reload = useCallback(async () => {
-    try {
-      setData(await load());
-      setError("");
-    } catch (problem) {
-      setError(problem.message);
-    }
-  }, deps);
-  useEffect(() => { reload(); }, [reload]);
-  const run = async (action) => {
-    try {
-      const result = await action();
-      await reload();
-      return result;
-    } catch (problem) {
-      setError(problem.message);
-      return null;
-    }
-  };
-  return { data, error, run };
-}
-
-const Problem = ({ text }) => (text ? <p role="alert" className="card warn">{text}</p> : null);
 
 function Table({ head, children, empty }) {
   if (!children || children.length === 0) return <p>{empty || "Nothing to show."}</p>;
@@ -74,12 +50,6 @@ function Affected({ rows }) {
   );
 }
 
-function addDays(day, count) {
-  const date = new Date(`${day}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + count);
-  return date.toISOString().slice(0, 10);
-}
-
 function ScheduleTab() {
   const [day, setDay] = useState(salonDate());
   const [span, setSpan] = useState(1);
@@ -112,7 +82,7 @@ function ScheduleTab() {
             <td>{a.customer_name}<br />{a.customer_phone}</td>
             <td>{a.services.join(", ")}<br />{formatPrice(a.total_amount)}</td>
             <td>{a.stylist_name}</td>
-            <td>{a.status.replace("_", " ")}</td>
+            <td><Status value={a.status} /></td>
             <td>
               <div className="actions">
                 {a.status !== "CANCELLED" && started(a) && <>
@@ -179,7 +149,7 @@ function CustomerDetail({ id, others, onMerged }) {
             <td>{formatDateTime(a.start_at)}</td>
             <td>{a.services.join(", ")}</td>
             <td>{a.stylist_name}</td>
-            <td>{a.status.replace("_", " ")}</td>
+            <td><Status value={a.status} /></td>
             <td>{formatPrice(a.total_amount)}</td>
           </tr>
         ))}
@@ -338,7 +308,7 @@ function StylistEditor({ stylist, services, run, onCreated }) {
           {week.map((d, i) => {
             const update = (patch) => setWeek(week.map((x, j) => (j === i ? { ...x, ...patch } : x)));
             return (
-              <div className="row" key={DAYS[i]}>
+              <div className="row middle" key={DAYS[i]}>
                 <label style={{ width: "8rem" }}>
                   <input type="checkbox" checked={d.on} onChange={(e) => update({ on: e.target.checked })} /> {DAYS[i]}
                 </label>
@@ -491,15 +461,16 @@ function Login({ onDone }) {
   const submit = async (event) => {
     event.preventDefault();
     try {
-      const { token } = await api("/login", { method: "POST", body: form });
+      const { token, username } = await api("/login", { method: "POST", body: form });
       saveToken(token);
+      sessionStorage.setItem(USER, username);
       onDone();
     } catch (problem) {
       setError(problem.message);
     }
   };
   return (
-    <main>
+    <main className="signin">
       <form className="card" onSubmit={submit}>
         <fieldset>
           <legend>Salon admin</legend>
@@ -516,27 +487,48 @@ function Login({ onDone }) {
 }
 
 const TABS = {
-  Schedule: ScheduleTab, Customers: CustomersTab, Services: ServicesTab, Stylists: StylistsTab,
-  Holidays: HolidaysTab, Reports: ReportsTab, Activity: AuditTab,
+  Dashboard: ["dashboard", Dashboard], Appointments: ["calendar", ScheduleTab], Clients: ["clients", CustomersTab],
+  Stylists: ["scissors", StylistsTab], Services: ["services", ServicesTab], Holidays: ["holidays", HolidaysTab],
+  Reports: ["reports", ReportsTab], Activity: ["activity", AuditTab],
 };
 
 export default function Admin() {
   const [signedIn, setSignedIn] = useState(() => Boolean(savedToken()));
-  const [tab, setTab] = useState("Schedule");
+  const [tab, setTab] = useState("Dashboard");
+  const [range, setRange] = useState("week");
   if (!signedIn) return <Login onDone={() => setSignedIn(true)} />;
-  const Current = TABS[tab];
+  const Current = TABS[tab][1];
+  const user = sessionStorage.getItem(USER) || "Admin";
   return (
-    <main className="admin">
-      <header>
-        <h1>Salon admin</h1>
-        <button type="button" className="link" onClick={() => { saveToken(null); setSignedIn(false); }}>Sign out</button>
-      </header>
-      <nav className="chips">
-        {Object.keys(TABS).map((name) => (
-          <button type="button" key={name} className="chip" aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>
-        ))}
-      </nav>
-      <Current />
-    </main>
+    <div className="admin">
+      <aside className="side">
+        <div className="logo">Salon<span>.</span></div>
+        <nav aria-label="Sections">
+          {Object.entries(TABS).map(([name, [icon]]) => (
+            <button type="button" key={name} aria-current={tab === name ? "page" : undefined} onClick={() => setTab(name)}>
+              <Icon name={icon} />{name}
+            </button>
+          ))}
+        </nav>
+      </aside>
+      <main className="main">
+        <header className="card bar">
+          <h1>{tab === "Dashboard" ? "Overview" : tab}</h1>
+          {tab === "Dashboard" && (
+            <select aria-label="Period" value={range} onChange={(e) => setRange(e.target.value)}>
+              <option value="week">This week</option>
+              <option value="month">This month</option>
+              <option value="30">Last 30 days</option>
+            </select>
+          )}
+          <div className="who">
+            <Avatar name={user} blue />
+            <div><strong>{user}</strong><small>Staff</small></div>
+            <button type="button" className="secondary" onClick={() => { saveToken(null); setSignedIn(false); }}>Sign out</button>
+          </div>
+        </header>
+        <Current {...(tab === "Dashboard" && { range, onOpen: setTab })} />
+      </main>
+    </div>
   );
 }
