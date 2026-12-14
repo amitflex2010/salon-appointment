@@ -10,7 +10,25 @@ import os
 from datetime import date, timedelta
 from uuid import uuid4
 
-from locust import HttpUser, between, task
+from locust import HttpUser, between, events, task
+
+rate_limited = 0
+
+
+@events.request.add_listener
+def count_rate_limited(response=None, **kwargs):
+    global rate_limited
+    if response is not None and response.status_code == 429:
+        rate_limited += 1
+
+
+@events.quitting.add_listener
+def fail_if_rate_limited(environment, **kwargs):
+    # A throttled run measures the limiter, not the service.
+    if rate_limited:
+        environment.process_exit_code = 1
+        print(f"INVALID RUN: {rate_limited} requests were rate limited. "
+              "Start the stack with docker-compose.load.yml to measure capacity.")
 
 
 class SalonApiUser(HttpUser):

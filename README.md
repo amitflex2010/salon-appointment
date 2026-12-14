@@ -201,3 +201,7 @@ Sprint 4.2 adds thread-bound pending reschedule and cancellation actions. Apply 
 ## Persistent state and replicas
 
 Agent conversations are stored in PostgreSQL and rate limits in Redis. See `docs/persistent-state.md` for upgrade steps, running replicas and open items.
+
+## Customer accounts and admin dashboard
+
+See [docs/accounts-and-admin.md](docs/accounts-and-admin.md).

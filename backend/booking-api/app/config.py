@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     booking_max_days_ahead: int = 90
     change_cutoff_minutes: int = 0
     reminder_hours_before: int = 24
+    # Unset derives the token signing key from api_key.
+    token_secret: str | None = None
+    # Lets scripts use the admin API. Unset means dashboard logins only.
+    admin_api_key: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

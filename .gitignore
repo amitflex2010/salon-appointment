@@ -12,3 +12,6 @@ htmlcov/
 # Front end
 node_modules/
 frontend/dist/
+
+# Database backups hold customer data
+*.dump

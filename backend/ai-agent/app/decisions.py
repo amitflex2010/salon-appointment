@@ -26,7 +26,7 @@ REVIEW_WEB = "Please check the details below and press Confirm. Nothing has chan
 
 _CLAIM = re.compile(
     r"successfully|\b(has|have) been (booked|confirmed|cancell?ed|rescheduled|moved)\b"
-    r"|\bis (now )?(booked|cancell?ed|rescheduled)\b",
+    r"|\bis (now )?(booked|confirmed|cancell?ed|rescheduled|moved)\b",
     re.IGNORECASE,
 )
 

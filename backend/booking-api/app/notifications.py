@@ -1,8 +1,10 @@
 """Customer email queue.
 
 Rows are written in the same transaction as the appointment change. n8n claims
-due rows, sends them and reports back, so delivery is at least once.
+due rows, marks each one as being sent, sends it and reports back. A row that was
+being sent and never reported back is left UNCONFIRMED rather than sent twice.
 """
+import logging
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -13,7 +15,10 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .models import Appointment, AppointmentService, Customer, Notification, SalonSetting, Stylist
 
+logger = logging.getLogger("salon.notifications")
+
 MAX_ATTEMPTS = 5
+CODE_MINUTES = 10
 UNSENT = ("PENDING", "PROCESSING")
 
 
@@ -26,7 +31,9 @@ def queue_notifications(db: Session, appointment: Appointment, customer: Custome
         .where(Notification.appointment_id == appointment.id)
         .order_by(Notification.created_at.desc())
         .limit(1)
-    ) or customer.email
+    # Only the email given for this booking: the customer record's email can be
+    # changed by anyone who books with the same phone number.
+    ) or appointment.contact_email
     # Anything unsent now describes an outdated appointment.
     db.execute(
         update(Notification)
@@ -82,6 +89,12 @@ def _render(db: Session, notification: Notification, appointment: Appointment) -
     }
 
 
+def _lease(notification: Notification, now: datetime, lease_seconds: int) -> None:
+    notification.status = "PROCESSING"
+    notification.attempts += 1
+    notification.locked_until = now + timedelta(seconds=lease_seconds)
+
+
 def claim_notifications(db: Session, batch_size: int, lease_seconds: int) -> list[dict]:
     now = datetime.now(timezone.utc)
     due = list(db.scalars(
@@ -92,6 +105,19 @@ def claim_notifications(db: Session, batch_size: int, lease_seconds: int) -> lis
     ))
     claimed = []
     for notification in due:
+        if notification.send_started_at:
+            notification.status, notification.body = "UNCONFIRMED", None
+            logger.warning("Email %s may or may not have been sent; not sending it again", notification.id)
+            continue
+        if notification.kind == "VERIFICATION":
+            if now - notification.created_at > timedelta(minutes=CODE_MINUTES) or notification.attempts >= MAX_ATTEMPTS:
+                notification.status, notification.body = "SKIPPED", None
+                continue
+            _lease(notification, now, lease_seconds)
+            claimed.append({"id": str(notification.id), "kind": notification.kind, "to": notification.recipient,
+                            "subject": "Your salon verification code", "text": notification.body,
+                            "attempts": notification.attempts})
+            continue
         appointment = db.get(Appointment, notification.appointment_id)
         outdated = notification.kind != "CANCELLATION" and (
             appointment.status not in ("PENDING", "CONFIRMED") or appointment.start_at <= now
@@ -102,9 +128,7 @@ def claim_notifications(db: Session, batch_size: int, lease_seconds: int) -> lis
         if notification.attempts >= MAX_ATTEMPTS:
             notification.status = "FAILED"
             continue
-        notification.status = "PROCESSING"
-        notification.attempts += 1
-        notification.locked_until = now + timedelta(seconds=lease_seconds)
+        _lease(notification, now, lease_seconds)
         claimed.append(_render(db, notification, appointment))
     db.commit()
     return claimed
@@ -114,12 +138,25 @@ def _locked(db: Session, notification_id: UUID) -> Notification | None:
     return db.scalar(select(Notification).where(Notification.id == notification_id).with_for_update())
 
 
+def start_sending(db: Session, notification_id: UUID) -> bool | None:
+    """True once, for the caller that should now send this email."""
+    notification = _locked(db, notification_id)
+    if not notification:
+        return None
+    if notification.status != "PROCESSING" or notification.send_started_at:
+        return False
+    notification.send_started_at = datetime.now(timezone.utc)
+    db.commit()
+    return True
+
+
 def mark_sent(db: Session, notification_id: UUID) -> str | None:
     notification = _locked(db, notification_id)
     if not notification:
         return None
     if notification.status != "SENT":
         notification.status = "SENT"
+        notification.body = None  # a sent code is not kept
         notification.sent_at = datetime.now(timezone.utc)
         notification.locked_until = None
         notification.last_error = None
@@ -134,8 +171,10 @@ def mark_failed(db: Session, notification_id: UUID, error: str) -> str | None:
     if notification.status == "PROCESSING":
         notification.last_error = error
         notification.locked_until = None
+        # The mail server refused it, so trying again cannot duplicate it.
+        notification.send_started_at = None
         if notification.attempts >= MAX_ATTEMPTS:
-            notification.status = "FAILED"
+            notification.status, notification.body = "FAILED", None
         else:
             notification.status = "PENDING"
             delay = min(3600, 60 * 2 ** max(0, notification.attempts - 1))
