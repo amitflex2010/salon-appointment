@@ -79,7 +79,7 @@ Done when a customer can view, move and cancel without knowing any internal ID.
 | Customer channel | 5.1 front end | **Decided:** React web chat (`frontend/`) |
 | Notification provider | 5.4 | **Decided:** email through n8n first |
 | Cancellation and reschedule notice period | 5.2 | None (`CHANGE_CUTOFF_MINUTES=0`) |
-| Admin dashboard technology | 5.6 | Small React app over the admin API |
+| Admin dashboard technology | 5.6 | **Decided:** small React app over the admin API |
 
 ## Status
 
@@ -87,8 +87,13 @@ Done when a customer can view, move and cancel without knowing any internal ID.
 |---|---|
 | 5.1 | Backend and web chat done; journeys pass with `gpt-4o-mini` |
 | 5.2 | Done; journeys pass with `gpt-4o-mini` |
-| 5.4 | Email queue built and tested; **n8n workflow not yet run**. Calendar workflow done and run against a fake Google; not yet with a real account |
-| 5.3, 5.5 – 5.7 | Not started |
+| 5.4 | Email and calendar workflows run in n8n. Confirmation, reschedule and cancellation emails reach Mailpit (checked 14 December 2026). Calendar sync works with a real Google account. **Still to check: a reminder email, and delivery through a real mail provider** |
+| 5.3 | Built: email-code sign-in, profile, history, preferences, data deletion. Duplicate records are merged by staff |
+| 5.5 | Built: admin API for services, stylists, skills, hours, leave and holidays; affected bookings are reported; Alembic adopted |
+| 5.6 | Built: dashboard with schedule, completed and no-show, customers, reports, sign-in and activity log |
+| 5.7 | Full-stack journeys pass with a stand-in model; CI workflow written but **not yet run on GitHub**. **Still to do: run the real-model evaluation again, and a capacity load test** |
+
+See [accounts-and-admin.md](accounts-and-admin.md) to upgrade and use 5.3 to 5.7.
 
 ## Upgrading to 5.1 and 5.2
 

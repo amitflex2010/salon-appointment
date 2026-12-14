@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import Account from "./Account.jsx";
 import { forgetSession, sendMessage } from "./api.js";
 import { AppointmentCard, ConfirmCard, ReceiptCard, ServicesCard, SlotsCard } from "./components/Cards.jsx";
 
@@ -59,6 +60,7 @@ export default function App() {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [lookup, setLookup] = useState(null);
+  const [account, setAccount] = useState(false);
   const end = useRef(null);
   const inFlight = useRef(false);
   const { messages, pending, changing } = state;
@@ -141,8 +143,17 @@ export default function App() {
     <main>
       <header>
         <h1>Salon booking assistant</h1>
-        <button type="button" className="link" onClick={restart} disabled={busy}>New conversation</button>
+        <span className="actions">
+          <button type="button" className="link" onClick={() => setAccount(!account)}>
+            {account ? "Back to chat" : "My account"}
+          </button>
+          {!account && (
+            <button type="button" className="link" onClick={restart} disabled={busy}>New conversation</button>
+          )}
+        </span>
       </header>
+
+      {account ? <Account /> : <>
 
       <div className="log" role="log" aria-live="polite">
         {messages.map((message, index) => (
@@ -184,6 +195,7 @@ export default function App() {
                onChange={(event) => setDraft(event.target.value)} />
         <button type="submit" disabled={busy || !draft.trim()}>Send</button>
       </form>
+      </>}
     </main>
   );
 }

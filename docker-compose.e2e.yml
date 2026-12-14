@@ -1,0 +1,28 @@
+# A throwaway copy of the stack with a stand-in model. Used by scripts/e2e.py.
+services:
+  postgres:
+    container_name: !reset null
+    ports: !reset []
+  redis:
+    container_name: !reset null
+  booking-api:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:18000:8000"]
+  mcp-server:
+    container_name: !reset null
+    ports: !reset []
+  ai-agent:
+    ports: !reset []
+    environment:
+      OPENAI_BASE_URL: http://stub-model:8009/v1
+    depends_on:
+      stub-model:
+        condition: service_started
+  web:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:13000:8080", "127.0.0.1:13001:8081"]
+  stub-model:
+    image: python:3.12-slim
+    command: ["python", "-u", "/stub_model.py"]
+    volumes:
+      - ./backend/ai-agent/evals/stub_model.py:/stub_model.py:ro

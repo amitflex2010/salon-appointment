@@ -16,6 +16,8 @@ from .schemas import (
     OutboxCompleteRequest, OutboxRetryRequest, PendingBookingRequest, PendingActionConfirmation
 )
 from .security import require_api_key
+from .account import router as account_router
+from .admin import router as admin_router
 from .calendar_sync import calendar_instruction
 from .notifications import claim_notifications, mark_sent, mark_failed
 from .observability import RequestProtectionMiddleware, configure_json_logging
@@ -50,10 +52,14 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
-    allow_headers=["Content-Type", "X-API-Key", "Idempotency-Key", "X-Correlation-ID"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "Idempotency-Key", "X-Correlation-ID"],
     expose_headers=["X-Correlation-ID", "Retry-After"],
 )
+
+
+app.include_router(account_router)
+app.include_router(admin_router)
 
 
 @app.exception_handler(DomainError)

@@ -1,0 +1,12 @@
+# Lifts the per-client limits so a load test measures capacity. Local testing only:
+#   docker compose -f docker-compose.yml -f docker-compose.load.yml up -d booking-api ai-agent
+# Afterwards, restore the limits with: docker compose up -d booking-api ai-agent
+services:
+  booking-api:
+    environment:
+      RATE_LIMIT_PER_MINUTE: "1000000"
+      MUTATION_RATE_LIMIT_PER_MINUTE: "1000000"
+  ai-agent:
+    environment:
+      RATE_LIMIT_PER_MINUTE: "1000000"
+      CHAT_RATE_LIMIT_PER_MINUTE: "1000000"

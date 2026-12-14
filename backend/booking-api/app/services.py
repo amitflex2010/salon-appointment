@@ -13,7 +13,7 @@ from .phone import same_phone
 from .notifications import queue_notifications
 from .models import (
     Service, Stylist, StaffService, StaffSchedule, StaffLeave,
-    Appointment, AppointmentService, Customer, SalonSetting, OutboxEvent
+    Appointment, AppointmentService, Customer, SalonSetting, OutboxEvent, SalonHoliday
 )
 
 ACTIVE_STATUSES = ("PENDING", "CONFIRMED")
@@ -65,6 +65,8 @@ def is_within_schedule(db: Session, stylist_id: UUID, start_at: datetime, end_at
     local_end = end_at.astimezone(tz)
     # POC supports appointments within one local calendar day.
     if local_start.date() != local_end.date():
+        return False
+    if db.get(SalonHoliday, local_start.date()):
         return False
     weekday = local_start.isoweekday()
     schedules = list(db.scalars(select(StaffSchedule).where(
@@ -194,7 +196,7 @@ def find_availability(db: Session, requested_date: date, service_ids: list[UUID]
     stylists = list(db.scalars(stylist_query.order_by(Stylist.name)))
 
     results = []
-    if requested_date > latest_bookable_date(db):
+    if requested_date > latest_bookable_date(db) or db.get(SalonHoliday, requested_date):
         return results
     earliest = earliest_bookable()
     for stylist in stylists:
@@ -340,7 +342,8 @@ def create_appointment(db: Session, payload) -> Appointment:
             end_at=end_at,
             status="CONFIRMED",
             total_amount=total_price,
-            idempotency_key=payload.idempotency_key
+            idempotency_key=payload.idempotency_key,
+            contact_email=payload.customer_email,
         )
         db.add(appointment)
         db.flush()
@@ -435,7 +438,7 @@ def reschedule_appointment(db: Session, appointment_id: UUID, new_start_at: date
 
 
 def cancel_appointment(db: Session, appointment_id: UUID, reason: str | None,
-                       commit: bool = True) -> Appointment:
+                       commit: bool = True, by_salon: bool = False) -> Appointment:
     appointment = db.scalar(
         select(Appointment).where(Appointment.id == appointment_id).with_for_update()
     )
@@ -443,7 +446,11 @@ def cancel_appointment(db: Session, appointment_id: UUID, reason: str | None,
         raise DomainError(404, "Appointment not found")
     if appointment.status == "CANCELLED":
         return appointment
-    check_changeable(appointment)
+    # The salon may cancel inside the customer's notice period.
+    if not by_salon:
+        check_changeable(appointment)
+    elif appointment.status not in ACTIVE_STATUSES:
+        raise DomainError(409, "Only active appointments can be cancelled")
     appointment.status = "CANCELLED"
     appointment.cancellation_reason = reason
     appointment.updated_at = datetime.now(timezone.utc)

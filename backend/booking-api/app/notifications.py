@@ -14,6 +14,7 @@ from .config import settings
 from .models import Appointment, AppointmentService, Customer, Notification, SalonSetting, Stylist
 
 MAX_ATTEMPTS = 5
+CODE_MINUTES = 10
 UNSENT = ("PENDING", "PROCESSING")
 
 
@@ -26,7 +27,9 @@ def queue_notifications(db: Session, appointment: Appointment, customer: Custome
         .where(Notification.appointment_id == appointment.id)
         .order_by(Notification.created_at.desc())
         .limit(1)
-    ) or customer.email
+    # Only the email given for this booking: the customer record's email can be
+    # changed by anyone who books with the same phone number.
+    ) or appointment.contact_email
     # Anything unsent now describes an outdated appointment.
     db.execute(
         update(Notification)
@@ -82,6 +85,12 @@ def _render(db: Session, notification: Notification, appointment: Appointment) -
     }
 
 
+def _lease(notification: Notification, now: datetime, lease_seconds: int) -> None:
+    notification.status = "PROCESSING"
+    notification.attempts += 1
+    notification.locked_until = now + timedelta(seconds=lease_seconds)
+
+
 def claim_notifications(db: Session, batch_size: int, lease_seconds: int) -> list[dict]:
     now = datetime.now(timezone.utc)
     due = list(db.scalars(
@@ -92,6 +101,15 @@ def claim_notifications(db: Session, batch_size: int, lease_seconds: int) -> lis
     ))
     claimed = []
     for notification in due:
+        if notification.kind == "VERIFICATION":
+            if now - notification.created_at > timedelta(minutes=CODE_MINUTES) or notification.attempts >= MAX_ATTEMPTS:
+                notification.status, notification.body = "SKIPPED", None
+                continue
+            _lease(notification, now, lease_seconds)
+            claimed.append({"id": str(notification.id), "kind": notification.kind, "to": notification.recipient,
+                            "subject": "Your salon verification code", "text": notification.body,
+                            "attempts": notification.attempts})
+            continue
         appointment = db.get(Appointment, notification.appointment_id)
         outdated = notification.kind != "CANCELLATION" and (
             appointment.status not in ("PENDING", "CONFIRMED") or appointment.start_at <= now
@@ -102,9 +120,7 @@ def claim_notifications(db: Session, batch_size: int, lease_seconds: int) -> lis
         if notification.attempts >= MAX_ATTEMPTS:
             notification.status = "FAILED"
             continue
-        notification.status = "PROCESSING"
-        notification.attempts += 1
-        notification.locked_until = now + timedelta(seconds=lease_seconds)
+        _lease(notification, now, lease_seconds)
         claimed.append(_render(db, notification, appointment))
     db.commit()
     return claimed
@@ -120,6 +136,7 @@ def mark_sent(db: Session, notification_id: UUID) -> str | None:
         return None
     if notification.status != "SENT":
         notification.status = "SENT"
+        notification.body = None  # a sent code is not kept
         notification.sent_at = datetime.now(timezone.utc)
         notification.locked_until = None
         notification.last_error = None
@@ -135,7 +152,7 @@ def mark_failed(db: Session, notification_id: UUID, error: str) -> str | None:
         notification.last_error = error
         notification.locked_until = None
         if notification.attempts >= MAX_ATTEMPTS:
-            notification.status = "FAILED"
+            notification.status, notification.body = "FAILED", None
         else:
             notification.status = "PENDING"
             delay = min(3600, 60 * 2 ** max(0, notification.attempts - 1))
