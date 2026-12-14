@@ -185,6 +185,8 @@ class Notification(Base):
     due_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[object | None] = mapped_column(DateTime(timezone=True))
+    # Set just before the email is handed to the mail server.
+    send_started_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())

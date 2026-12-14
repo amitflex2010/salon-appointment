@@ -19,7 +19,7 @@ from .security import require_api_key
 from .account import router as account_router
 from .admin import router as admin_router
 from .calendar_sync import calendar_instruction
-from .notifications import claim_notifications, mark_sent, mark_failed
+from .notifications import claim_notifications, start_sending, mark_sent, mark_failed
 from .observability import RequestProtectionMiddleware, configure_json_logging
 from .pending_actions import (prepare_booking_action, confirm_booking_action, reject_booking_action,
     prepare_reschedule_action, prepare_cancellation_action, confirm_appointment_action)
@@ -190,6 +190,15 @@ def cancel(appointment_id: UUID, payload: CancelRequest, db: Session = Depends(g
           dependencies=[Depends(require_api_key)])
 def claim_due_notifications(payload: OutboxClaimRequest, db: Session = Depends(get_db)):
     return {"notifications": claim_notifications(db, payload.batch_size, payload.lease_seconds)}
+
+
+@app.post("/internal/notifications/{notification_id}/sending", tags=["internal integrations"],
+          dependencies=[Depends(require_api_key)])
+def notification_sending(notification_id: UUID, db: Session = Depends(get_db)):
+    result = start_sending(db, notification_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    return {"send": result}
 
 
 @app.post("/internal/notifications/{notification_id}/sent", tags=["internal integrations"],

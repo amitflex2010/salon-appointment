@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.decisions import (NO_CHANGE, REVIEW_WEB, UNKNOWN, decision_call, decision_reply,
@@ -68,3 +70,9 @@ def test_lists_shown_by_a_card_are_dropped_but_sentences_stay():
     assert drop_listed_choices("- A\n- B", "services") == "Please choose from the services below."
     answer = "Hair Spa includes a wash - about 60 minutes."
     assert drop_listed_choices(answer, "services") == answer
+
+
+@pytest.mark.parametrize("claim", ["Your booking is now confirmed!", "Your appointment is confirmed."])
+def test_an_unconfirmed_booking_is_never_reported_as_confirmed(claim):
+    assert guard_reply(claim, [], web=True) == NO_CHANGE
+

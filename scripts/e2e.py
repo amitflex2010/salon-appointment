@@ -2,6 +2,7 @@
 
     python scripts/e2e.py          # build, run, remove
     python scripts/e2e.py --keep   # leave the stack up for debugging
+    python scripts/e2e.py --real-model   # evaluate the model in .env; costs money
 
 Uses its own project name, ports, database and a stand-in model, so it does not
 touch a running installation and costs nothing.
@@ -128,13 +129,29 @@ def journeys():
     assert "Salon admin" in call(f"{ADMIN}/")
 
 
+def use_real_model() -> None:
+    """Take the model settings, and only those, from .env."""
+    lines = (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines()
+    values = dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+    ENV.update(OPENAI_API_KEY=values["OPENAI_API_KEY"].strip().strip("\"'"),
+               LLM_MODEL=values.get("LLM_MODEL", "").strip() or "gpt-4o-mini",
+               E2E_MODEL_URL=values.get("OPENAI_BASE_URL", "").strip())
+
+
 def main():
+    real = "--real-model" in sys.argv
+    if real:
+        use_real_model()
     with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as empty:
         env_file = empty.name
     try:
         compose("up", "-d", "--build", "--wait", *SERVICES, env_file=env_file)
-        journeys()
-        print("All journeys passed.")
+        if real:
+            subprocess.run([sys.executable, "backend/ai-agent/evals/chat_eval.py", "--url", WEB],
+                           cwd=ROOT, check=True)
+        else:
+            journeys()
+            print("All journeys passed.")
     except BaseException:
         compose("logs", "--tail=40", "booking-api", "ai-agent", "mcp-server", env_file=env_file)
         raise

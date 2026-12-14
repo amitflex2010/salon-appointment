@@ -19,6 +19,25 @@ docker compose exec booking-api python -m app.create_admin owner
 The email workflow in n8n must be published: it also delivers verification codes,
 so a code can take up to a minute to arrive.
 
+## Real email
+
+Add the `SMTP_` lines from `.env.example` to `.env`, then run:
+
+```powershell
+python scripts/configure_email.py
+```
+
+For Gmail use an app password, which needs 2-Step Verification. The script
+stores it in n8n, publishes the email workflow and restarts n8n.
+
+Each email is marked as being sent before it goes to the mail server. If n8n
+stops before reporting back, the row becomes `UNCONFIRMED` and is not sent
+again, so an email can in rare cases be missed but not sent twice. To list them:
+
+```sql
+SELECT kind, recipient, send_started_at FROM notifications WHERE status = 'UNCONFIRMED';
+```
+
 ## My account
 
 - A customer enters the phone and email used to book, then a 6-digit code sent

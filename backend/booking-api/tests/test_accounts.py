@@ -131,3 +131,47 @@ def test_a_later_booking_without_email_is_not_mailed_to_the_stored_address(clien
     second = _book(client, headers, None, 4, "account-key-2")
     with SessionLocal() as db:
         assert db.scalars(select(Notification).where(Notification.appointment_id == second["id"])).all() == []
+
+
+def _queued(client, headers, key="account-key-1"):
+    _clear_codes()
+    _book(client, headers, MINE, 3, key)
+    claim = lambda: client.post("/internal/notifications/claim", headers=headers,
+                                json={"batch_size": 50}).json()["notifications"]
+    return claim(), claim
+
+
+def _expire_leases():
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE notifications SET locked_until = now() - interval '1 second' "
+                                "WHERE status = 'PROCESSING'"))
+
+
+def _status(notification_id):
+    with SessionLocal() as db:
+        return db.get(Notification, notification_id).status
+
+
+def test_an_email_that_may_have_gone_is_not_sent_again(client, headers):
+    (first,), claim = _queued(client, headers)
+    path = f"/internal/notifications/{first['id']}"
+    assert client.post(f"{path}/sending", headers=headers).json() == {"send": True}
+    assert client.post(f"{path}/sending", headers=headers).json() == {"send": False}
+    _expire_leases()  # n8n stopped before reporting back
+    assert claim() == []
+    assert _status(first["id"]) == "UNCONFIRMED"
+    client.post(f"{path}/sent", headers=headers)  # a late report still counts
+    assert _status(first["id"]) == "SENT"
+
+
+def test_an_email_never_started_or_refused_is_retried(client, headers):
+    (first,), claim = _queued(client, headers)
+    _expire_leases()  # claimed, but never started
+    assert [n["id"] for n in claim()] == [first["id"]]
+    path = f"/internal/notifications/{first['id']}"
+    client.post(f"{path}/sending", headers=headers)
+    client.post(f"{path}/failed", headers=headers, json={"error": "rejected"})
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE notifications SET due_at = now() WHERE status = 'PENDING' AND kind = 'CONFIRMATION'"))
+    assert [n["id"] for n in claim()] == [first["id"]]
+    assert client.post(f"{path}/sending", headers=headers).json() == {"send": True}

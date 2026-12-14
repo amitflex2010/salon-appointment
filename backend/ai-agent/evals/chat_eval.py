@@ -125,7 +125,8 @@ def main() -> int:
     reply = chat.say("yes")
     check("typing yes books nothing", reply["card"].get("type") != "receipt" and reply["pending"])
     check("typing yes is not reported as booked", not any(
-        claim in reply["response"].lower() for claim in ("is confirmed", "has been booked", "successfully")))
+        claim in reply["response"].lower()
+        for claim in ("is confirmed", "is now confirmed", "has been booked", "has been confirmed", "successfully")))
     reply = chat.say("Yes, please confirm.", confirm=True)
     check("Confirm books it", reply["card"].get("type") == "receipt")
     reference = reply["card"].get("booking_reference")
