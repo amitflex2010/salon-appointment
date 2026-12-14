@@ -41,6 +41,12 @@ class SalonApiUser(HttpUser):
         self.service_ids: list[str] = []
         self.stylist_id: str | None = None
 
+        salons = self.client.get("/salons", name="GET /salons") if not self.chat_mode else None
+        self.salon_id = os.getenv("LOAD_TEST_SALON_ID") or (salons.json()[0]["id"] if salons is not None else "")
+        if self.chat_mode and not self.salon_id:
+            raise RuntimeError("LOAD_TEST_SALON_ID is required when LOAD_TEST_CHAT=true")
+        self.client.headers["X-Salon-ID"] = self.salon_id
+
         if self.chat_mode and not self.api_key:
             raise RuntimeError("LOAD_TEST_API_KEY is required when LOAD_TEST_CHAT=true")
 
@@ -82,6 +88,7 @@ class SalonApiUser(HttpUser):
             "/chat",
             headers={"X-API-Key": self.api_key},
             json={
+                "salon_id": self.salon_id,
                 "thread_id": self.thread_id,
                 "message": "List the salon services briefly.",
                 "confirm_action": False,

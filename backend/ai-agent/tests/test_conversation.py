@@ -42,3 +42,19 @@ def test_pending_action_clears_when_done_or_expired():
 def test_prompt_has_weekday_calendar():
     prompt = build_system_prompt("salon-thread-007")
     assert "CALENDAR" in prompt and "Monday " in prompt
+
+
+def test_prompt_and_dates_follow_the_salon():
+    from app import salon
+    from app.decisions import when
+
+    token = salon.current.set(salon.Salon(id="s", name="Glow Salon", timezone="Europe/London", currency="GBP"))
+    try:
+        prompt = build_system_prompt("web-thread")
+        assert "Glow Salon" in prompt and "TIMEZONE: Europe/London" in prompt and "GBP" in prompt
+        assert "Asia/Kolkata" not in prompt
+        # London is on summer time in June and not in December.
+        assert when("2026-06-01T10:00:00+00:00").endswith("11:00 AM")
+        assert when("2026-12-01T10:00:00+00:00").endswith("10:00 AM")
+    finally:
+        salon.current.reset(token)

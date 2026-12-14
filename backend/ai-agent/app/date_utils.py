@@ -1,11 +1,10 @@
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
-TIMEZONE = ZoneInfo("Asia/Kolkata")
+from . import salon
 
 
 def get_current_datetime():
-    return datetime.now(TIMEZONE)
+    return datetime.now(salon.current.get().zone)
 
 
 def resolve_relative_date(value: str):

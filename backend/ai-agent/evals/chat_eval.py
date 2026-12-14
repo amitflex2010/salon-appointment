@@ -35,7 +35,7 @@ def post(path: str, body: dict | None = None) -> tuple[int, dict]:
 class Chat:
     def __init__(self, title: str):
         print(f"\n=== {title}", flush=True)
-        self.session = post("/web/session")[1]["session"]
+        self.session = post("/web/session", {"salon_id": args.salon})[1]["session"]
 
     def say(self, message: str, confirm: bool = False, decline: bool = False) -> dict:
         time.sleep(args.pause)
@@ -89,7 +89,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default="http://localhost:3000")
     parser.add_argument("--pause", type=float, default=0.0, help="seconds between turns, for rate limits")
+    parser.add_argument("--salon", help="salon name; defaults to the first one")
     args = parser.parse_args()
+    with urllib.request.urlopen(args.url + "/salons", timeout=30) as response:
+        salons = json.load(response)
+    args.salon = next(s["id"] for s in salons if args.salon in (None, s["name"]))
 
     phone = f"98{random.randrange(10**8):08d}"
     day, later = working_day(random.randrange(20, 45)), working_day(random.randrange(50, 75))

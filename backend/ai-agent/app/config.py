@@ -4,7 +4,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    openai_api_key: str
+    # Each salon brings its own OpenAI key; the model below is used when it names none.
+    booking_api_url: str = "http://booking-api:8000"
     openai_base_url: str | None = None
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.1

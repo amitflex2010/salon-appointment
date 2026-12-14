@@ -1,29 +1,33 @@
 // The browser holds only a signed session for its own conversation, never an API key.
 const SESSION = "salon.session";
 
-async function session() {
-  const saved = sessionStorage.getItem(SESSION);
+async function session(salonId) {
+  const saved = sessionStorage.getItem(`${SESSION}.${salonId}`);
   if (saved) return saved;
-  const response = await fetch("/web/session", { method: "POST" });
+  const response = await fetch("/web/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ salon_id: salonId }),
+  });
   if (!response.ok) throw new Error("session");
   const { session: token } = await response.json();
-  sessionStorage.setItem(SESSION, token);
+  sessionStorage.setItem(`${SESSION}.${salonId}`, token);
   return token;
 }
 
-export function forgetSession() {
-  sessionStorage.removeItem(SESSION);
+export function forgetSession(salonId) {
+  sessionStorage.removeItem(`${SESSION}.${salonId}`);
 }
 
 const CHECK_FIRST = "Please ask me to check your appointment before trying again.";
 
 /** Returns {reply} on success, otherwise {notice, expired?, clearPending?}. */
-export async function sendMessage(message, { confirmAction = false, declineAction = false } = {}) {
+export async function sendMessage(salonId, message, { confirmAction = false, declineAction = false } = {}) {
   try {
     const response = await fetch("/web/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session: await session(), message, confirm_action: confirmAction, decline_action: declineAction }),
+      body: JSON.stringify({ session: await session(salonId), message, confirm_action: confirmAction, decline_action: declineAction }),
     });
     const body = await response.json().catch(() => null);
     if (response.ok && body) return { reply: body };

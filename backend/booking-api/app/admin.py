@@ -13,10 +13,11 @@ from sqlalchemy.orm import Session
 from . import tokens
 from .config import settings
 from .database import get_db
+from .salons import clean_calendar_id, current_salon, use_salon
 from .models import (AdminAudit, AdminUser, Appointment, AppointmentService, Customer, CustomerProfile,
                      SalonHoliday, Service, StaffLeave, StaffSchedule, StaffService, Stylist)
 from .services import (ACTIVE_STATUSES, DomainError, cancel_appointment, describe_appointment,
-                       get_timezone, is_within_schedule, stylist_can_perform)
+                       get_timezone, is_holiday, is_within_schedule, stylist_can_perform)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -39,40 +40,124 @@ def audit(db: Session, actor: str, action: str, target=None, details: dict | Non
     db.add(AdminAudit(actor=actor, action=action, target=str(target) if target else None, details=details))
 
 
+def _fingerprint(user) -> str:
+    """Part of the stored hash: a new password ends the sessions made with the old one."""
+    return user.password_hash[-16:]
+
+
+def sign_in(db: Session, model, username: str, password: str, action: str):
+    """The user for a correct password. Repeated failures lock the name out for a while."""
+    since = datetime.now(timezone.utc) - timedelta(minutes=15)
+    failures = db.scalar(select(func.count()).select_from(AdminAudit).where(
+        AdminAudit.actor == username, AdminAudit.action == f"{action}.failed", AdminAudit.created_at > since))
+    if failures >= FAILED_LOGINS:
+        raise HTTPException(429, "Too many failed sign-ins. Try again in 15 minutes.")
+    user = db.scalar(select(model).where(model.username == username))
+    if not user or not check_password(password, user.password_hash):
+        audit(db, username, f"{action}.failed")
+        db.commit()
+        raise HTTPException(401, "Wrong username or password")
+    audit(db, user.username, action)
+    db.commit()
+    return user
+
+
+def session_reply(purpose: str, user, extra: dict) -> dict:
+    token = tokens.issue(purpose, {**extra, "user": user.username, "v": _fingerprint(user)}, SESSION_SECONDS)
+    return {"token": token, "username": user.username, "must_change_password": user.must_change_password}
+
+
+def signed_in(db: Session, model, claims: dict):
+    # Looked up each time, so removing a user or changing a password ends access at once.
+    user = db.scalar(select(model).where(model.username == claims["user"]))
+    if not user or claims.get("v") != _fingerprint(user):
+        raise HTTPException(401, "Sign in again")
+    return user
+
+
+def change_password(db: Session, user, payload: "PasswordChange", purpose: str, extra: dict) -> dict:
+    if not check_password(payload.current_password, user.password_hash):
+        raise HTTPException(403, "The current password is wrong")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(422, "Choose a different password")
+    user.password_hash = hash_password(payload.new_password)
+    user.must_change_password = False
+    audit(db, user.username, "password.changed")
+    db.commit()
+    return session_reply(purpose, user, extra)
+
+
+def staff_member(authorization: str | None = Header(default=None), db: Session = Depends(get_db)) -> AdminUser:
+    """The signed-in staff member, with the session limited to their salon."""
+    claims = tokens.read("admin", tokens.bearer(authorization))
+    if not claims or "salon" not in claims:
+        raise HTTPException(401, "Admin sign-in required")
+    use_salon(db, UUID(claims["salon"]))
+    return signed_in(db, AdminUser, claims)
+
+
 def require_admin(authorization: str | None = Header(default=None),
                   x_admin_key: str | None = Header(default=None),
+                  x_salon_id: UUID | None = Header(default=None),
                   db: Session = Depends(get_db)) -> str:
     """Returns who is acting, for the audit trail."""
     if x_admin_key and settings.admin_api_key and secrets.compare_digest(x_admin_key, settings.admin_api_key):
+        if not x_salon_id:
+            raise HTTPException(400, "Choose a salon (X-Salon-ID header)")
+        use_salon(db, x_salon_id)
         return "api-key"
-    claims = tokens.read("admin", tokens.bearer(authorization))
-    # Looked up each time, so removing a user ends their access at once.
-    if claims and db.scalar(select(AdminUser.id).where(AdminUser.username == claims["user"])):
-        return claims["user"]
-    raise HTTPException(401, "Admin sign-in required")
+    user = staff_member(authorization, db)
+    if user.must_change_password:
+        raise HTTPException(403, "Change your temporary password first")
+    return user.username
 
 
 class Login(BaseModel):
+    salon_id: UUID
     username: str = Field(min_length=1, max_length=60)
     password: str = Field(min_length=1, max_length=200)
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=12, max_length=200)
+
+
 @router.post("/login")
 def login(payload: Login, db: Session = Depends(get_db)):
-    since = datetime.now(timezone.utc) - timedelta(minutes=15)
-    failures = db.scalar(select(func.count()).select_from(AdminAudit).where(
-        AdminAudit.actor == payload.username, AdminAudit.action == "login.failed",
-        AdminAudit.created_at > since))
-    if failures >= FAILED_LOGINS:
-        raise HTTPException(429, "Too many failed sign-ins. Try again in 15 minutes.")
-    user = db.scalar(select(AdminUser).where(AdminUser.username == payload.username))
-    if not user or not check_password(payload.password, user.password_hash):
-        audit(db, payload.username, "login.failed")
-        db.commit()
-        raise HTTPException(401, "Wrong username or password")
-    audit(db, user.username, "login")
-    db.commit()
-    return {"token": tokens.issue("admin", {"user": user.username}, SESSION_SECONDS), "username": user.username}
+    use_salon(db, payload.salon_id)
+    user = sign_in(db, AdminUser, payload.username, payload.password, "login")
+    return session_reply("admin", user, {"salon": str(payload.salon_id)})
+
+
+@router.post("/password")
+def set_password(payload: PasswordChange, user: AdminUser = Depends(staff_member), db: Session = Depends(get_db)):
+    return change_password(db, user, payload, "admin", {"salon": str(db.info["salon_id"])})
+
+
+# ---- The salon's own details
+
+class SalonDetails(BaseModel):
+    calendar_id: str | None = Field(default=None, max_length=300)
+
+
+def _salon_row(db: Session) -> dict:
+    salon = current_salon(db)
+    return {"id": str(salon.id), "name": salon.name, "timezone": salon.timezone, "currency": salon.currency,
+            "calendar_id": salon.calendar_id}
+
+
+@router.get("/salon")
+def salon_details(actor: str = Depends(require_admin), db: Session = Depends(get_db)):
+    return _salon_row(db)
+
+
+@router.put("/salon")
+def update_salon_details(payload: SalonDetails, actor: str = Depends(require_admin), db: Session = Depends(get_db)):
+    current_salon(db).calendar_id = clean_calendar_id(payload.calendar_id)
+    audit(db, actor, "salon.calendar", db.info["salon_id"], {"calendar_id": payload.calendar_id})
+    _save(db, "Another salon already uses that calendar")
+    return _salon_row(db)
 
 
 def _get(db: Session, model, key, label: str):
@@ -104,7 +189,7 @@ def affected_appointments(db: Session, stylist_id: UUID | None = None) -> list[d
             AppointmentService, AppointmentService.service_id == Service.id
         ).where(AppointmentService.appointment_id == appointment.id)))
         reasons = []
-        if db.get(SalonHoliday, appointment.start_at.astimezone(tz).date()):
+        if is_holiday(db, appointment.start_at.astimezone(tz).date()):
             reasons.append("salon holiday")
         elif not is_within_schedule(db, stylist.id, appointment.start_at, appointment.end_at):
             reasons.append("outside working hours")
@@ -171,7 +256,6 @@ class StylistIn(BaseModel):
     name: str = Field(min_length=2, max_length=150)
     email: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=20)
-    google_calendar_id: str | None = Field(default=None, max_length=300)
     is_active: bool = True
 
     def columns(self) -> dict:
@@ -222,7 +306,7 @@ def _stylist_row(db: Session, s: Stylist) -> dict:
         StaffLeave.stylist_id == s.id, StaffLeave.ends_at > now).order_by(StaffLeave.starts_at))
     return {
         "id": str(s.id), "name": s.name, "email": s.email, "phone": s.phone,
-        "google_calendar_id": s.google_calendar_id, "is_active": s.is_active,
+        "is_active": s.is_active,
         "service_ids": [str(x) for x in db.scalars(
             select(StaffService.service_id).where(StaffService.stylist_id == s.id))],
         "shifts": [{"day_of_week": x.day_of_week, "start_time": x.start_time.strftime("%H:%M"),
@@ -322,7 +406,7 @@ def holidays(actor: str = Depends(require_admin), db: Session = Depends(get_db))
 
 @router.post("/holidays", status_code=201)
 def add_holiday(payload: HolidayIn, actor: str = Depends(require_admin), db: Session = Depends(get_db)):
-    db.merge(SalonHoliday(day=payload.day, name=payload.name))
+    db.merge(SalonHoliday(salon_id=db.info["salon_id"], day=payload.day, name=payload.name))
     audit(db, actor, "holiday.create", payload.day, {"name": payload.name})
     db.commit()
     return {"affected_appointments": affected_appointments(db)}
@@ -330,7 +414,7 @@ def add_holiday(payload: HolidayIn, actor: str = Depends(require_admin), db: Ses
 
 @router.delete("/holidays/{day}")
 def remove_holiday(day: date, actor: str = Depends(require_admin), db: Session = Depends(get_db)):
-    db.delete(_get(db, SalonHoliday, day, "Holiday"))
+    db.delete(_get(db, SalonHoliday, (db.info["salon_id"], day), "Holiday"))
     audit(db, actor, "holiday.delete", day)
     db.commit()
     return {"ok": True}

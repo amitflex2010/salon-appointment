@@ -80,6 +80,7 @@ nav.chips { margin: 0; }
 .account > * { flex-shrink: 0; }
 .signin { max-width: 24rem; margin: 12vh auto; padding: 1rem; }
 .signin .card { padding: 1.75rem; }
+.salons { display: flex; flex-direction: column; gap: .5rem; }
 
 @media (max-width: 40rem) {
   .chat { padding: 0; }

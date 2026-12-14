@@ -7,8 +7,9 @@ from sqlalchemy import select, text
 
 from app.admin import hash_password
 from app.config import settings
-from app.database import SessionLocal, engine
+from app.database import engine
 from app.models import AdminUser, Appointment, Service, Stylist
+from conftest import db_session, salon_id
 
 TZ = ZoneInfo("Asia/Kolkata")
 KEY = {"X-Admin-Key": "test-admin-key"}
@@ -26,7 +27,7 @@ def admin_setup(monkeypatch):
 
 
 def _ids():
-    with SessionLocal() as db:
+    with db_session() as db:
         return (str(db.scalar(select(Service.id).where(Service.name == "Classic Haircut"))),
                 str(db.scalar(select(Stylist.id).where(Stylist.email == "priya@style-studio.example"))))
 
@@ -53,18 +54,19 @@ def test_admin_routes_refuse_the_agent_api_key(client, headers):
 
 
 def test_login_gives_a_token_and_locks_after_failures(client):
-    with SessionLocal() as db:
+    with db_session() as db:
         db.add(AdminUser(username="owner", password_hash=hash_password("correct horse battery")))
         db.commit()
-    token = client.post("/admin/login", json={"username": "owner", "password": "correct horse battery"}).json()["token"]
+    who = {"salon_id": str(salon_id()), "username": "owner"}
+    token = client.post("/admin/login", json={**who, "password": "correct horse battery"}).json()["token"]
     auth = {"Authorization": f"Bearer {token}"}
     assert client.get("/admin/services", headers=auth).status_code == 200
     # An admin token is not a customer token.
     assert client.get("/account/me", headers=auth).status_code == 401
 
     for _ in range(5):
-        assert client.post("/admin/login", json={"username": "owner", "password": "wrong"}).status_code == 401
-    locked = client.post("/admin/login", json={"username": "owner", "password": "correct horse battery"})
+        assert client.post("/admin/login", json={**who, "password": "wrong"}).status_code == 401
+    locked = client.post("/admin/login", json={**who, "password": "correct horse battery"})
     assert locked.status_code == 429
 
 
@@ -76,7 +78,7 @@ def test_holiday_closes_the_day_and_reports_existing_bookings(client, headers):
     affected = response.json()["affected_appointments"]
     assert [a["id"] for a in affected] == [appointment["id"]] and affected[0]["reasons"] == ["salon holiday"]
     assert client.get("/availability", params={"date": day, "service_ids": service_id}).json() == []
-    with SessionLocal() as db:
+    with db_session() as db:
         assert db.get(Appointment, appointment["id"]).status == "CONFIRMED"
 
 
@@ -114,7 +116,7 @@ def test_complete_no_show_and_reports(client, headers):
     appointment = _book(client, headers)
     path = f"/admin/appointments/{appointment['id']}/status"
     assert client.post(path, headers=KEY, json={"status": "COMPLETED"}).status_code == 409  # not started
-    with SessionLocal() as db:
+    with db_session() as db:
         row = db.get(Appointment, appointment["id"])
         row.start_at -= timedelta(days=4)
         row.end_at -= timedelta(days=4)

@@ -8,7 +8,8 @@ from sqlalchemy import select, or_
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .database import get_db
+from .database import get_db, get_system_db
+from .salons import booking_limit, salon_db
 from .models import Service, Stylist, Appointment, OutboxEvent
 from .schemas import (
     ServiceOut, StylistOut, SlotOut, AppointmentCreate,
@@ -18,6 +19,8 @@ from .schemas import (
 from .security import require_api_key
 from .account import router as account_router
 from .admin import router as admin_router
+from .platform import router as platform_router
+from .platform import public_router as salon_router
 from .calendar_sync import calendar_instruction
 from .notifications import claim_notifications, start_sending, mark_sent, mark_failed
 from .observability import RequestProtectionMiddleware, configure_json_logging
@@ -46,6 +49,8 @@ app.add_middleware(
     mutation_limit=settings.mutation_rate_limit_per_minute,
     max_body_bytes=settings.max_request_body_bytes,
     redis_url=settings.redis_url,
+    service_key=settings.api_key,
+    salon_limit=booking_limit,
 )
 
 app.add_middleware(
@@ -53,13 +58,15 @@ app.add_middleware(
     allow_origins=settings.allowed_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-API-Key", "Idempotency-Key", "X-Correlation-ID"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Salon-ID", "Idempotency-Key", "X-Correlation-ID"],
     expose_headers=["X-Correlation-ID", "Retry-After"],
 )
 
 
 app.include_router(account_router)
 app.include_router(admin_router)
+app.include_router(platform_router)
+app.include_router(salon_router)
 
 
 @app.exception_handler(DomainError)
@@ -79,7 +86,7 @@ def ready(db: Session = Depends(get_db)):
 
 
 @app.get("/services", response_model=list[ServiceOut], tags=["catalog"])
-def list_services(db: Session = Depends(get_db)):
+def list_services(db: Session = Depends(salon_db)):
     return list(db.scalars(
         select(Service).where(Service.is_active.is_(True)).order_by(Service.category, Service.name)
     ))
@@ -88,7 +95,7 @@ def list_services(db: Session = Depends(get_db)):
 @app.get("/stylists", response_model=list[StylistOut], tags=["catalog"])
 def list_stylists(
     service_id: UUID | None = None,
-    db: Session = Depends(get_db),
+    db: Session = Depends(salon_db),
 ):
     query = select(Stylist).where(Stylist.is_active.is_(True))
     if service_id:
@@ -102,7 +109,7 @@ def availability(
     date_value: date = Query(alias="date"),
     service_ids: list[UUID] = Query(min_length=1),
     stylist_id: UUID | None = None,
-    db: Session = Depends(get_db),
+    db: Session = Depends(salon_db),
 ):
     try:
         return find_availability(db, date_value, service_ids, stylist_id)
@@ -115,7 +122,7 @@ def next_availability(
     from_date: date,
     service_ids: list[UUID] = Query(min_length=1, max_length=8),
     stylist_id: UUID | None = None,
-    db: Session = Depends(get_db),
+    db: Session = Depends(salon_db),
 ):
     try:
         return find_next_availability(db, from_date, service_ids, stylist_id)
@@ -125,7 +132,7 @@ def next_availability(
 
 # POST keeps the phone number out of URLs and access logs.
 @app.post("/appointments/lookup", tags=["booking"], dependencies=[Depends(require_api_key)])
-def lookup_appointment(payload: AppointmentLookup, db: Session = Depends(get_db)):
+def lookup_appointment(payload: AppointmentLookup, db: Session = Depends(salon_db)):
     try:
         appointment = find_customer_appointment(db, payload.booking_reference, payload.customer_phone)
         return describe_appointment(db, appointment)
@@ -140,7 +147,7 @@ def lookup_appointment(payload: AppointmentLookup, db: Session = Depends(get_db)
     tags=["booking"],
     dependencies=[Depends(require_api_key)],
 )
-def book(payload: AppointmentCreate, db: Session = Depends(get_db)):
+def book(payload: AppointmentCreate, db: Session = Depends(salon_db)):
     try:
         return create_appointment(db, payload)
     except DomainError as exc:
@@ -153,7 +160,7 @@ def book(payload: AppointmentCreate, db: Session = Depends(get_db)):
     tags=["booking"],
     dependencies=[Depends(require_api_key)],
 )
-def get_appointment(appointment_id: UUID, db: Session = Depends(get_db)):
+def get_appointment(appointment_id: UUID, db: Session = Depends(salon_db)):
     appointment = db.get(Appointment, appointment_id)
     if not appointment:
         raise HTTPException(status_code=404, detail="Appointment not found")
@@ -166,7 +173,7 @@ def get_appointment(appointment_id: UUID, db: Session = Depends(get_db)):
     tags=["booking"],
     dependencies=[Depends(require_api_key)],
 )
-def reschedule(appointment_id: UUID, payload: RescheduleRequest, db: Session = Depends(get_db)):
+def reschedule(appointment_id: UUID, payload: RescheduleRequest, db: Session = Depends(salon_db)):
     try:
         return reschedule_appointment(db, appointment_id, payload.new_start_at)
     except DomainError as exc:
@@ -179,7 +186,7 @@ def reschedule(appointment_id: UUID, payload: RescheduleRequest, db: Session = D
     tags=["booking"],
     dependencies=[Depends(require_api_key)],
 )
-def cancel(appointment_id: UUID, payload: CancelRequest, db: Session = Depends(get_db)):
+def cancel(appointment_id: UUID, payload: CancelRequest, db: Session = Depends(salon_db)):
     try:
         return cancel_appointment(db, appointment_id, payload.reason)
     except DomainError as exc:
@@ -188,13 +195,13 @@ def cancel(appointment_id: UUID, payload: CancelRequest, db: Session = Depends(g
 
 @app.post("/internal/notifications/claim", tags=["internal integrations"],
           dependencies=[Depends(require_api_key)])
-def claim_due_notifications(payload: OutboxClaimRequest, db: Session = Depends(get_db)):
+def claim_due_notifications(payload: OutboxClaimRequest, db: Session = Depends(get_system_db)):
     return {"notifications": claim_notifications(db, payload.batch_size, payload.lease_seconds)}
 
 
 @app.post("/internal/notifications/{notification_id}/sending", tags=["internal integrations"],
           dependencies=[Depends(require_api_key)])
-def notification_sending(notification_id: UUID, db: Session = Depends(get_db)):
+def notification_sending(notification_id: UUID, db: Session = Depends(get_system_db)):
     result = start_sending(db, notification_id)
     if result is None:
         raise HTTPException(status_code=404, detail="Notification not found")
@@ -203,7 +210,7 @@ def notification_sending(notification_id: UUID, db: Session = Depends(get_db)):
 
 @app.post("/internal/notifications/{notification_id}/sent", tags=["internal integrations"],
           dependencies=[Depends(require_api_key)])
-def notification_sent(notification_id: UUID, db: Session = Depends(get_db)):
+def notification_sent(notification_id: UUID, db: Session = Depends(get_system_db)):
     result = mark_sent(db, notification_id)
     if result is None:
         raise HTTPException(status_code=404, detail="Notification not found")
@@ -212,7 +219,7 @@ def notification_sent(notification_id: UUID, db: Session = Depends(get_db)):
 
 @app.post("/internal/notifications/{notification_id}/failed", tags=["internal integrations"],
           dependencies=[Depends(require_api_key)])
-def notification_failed(notification_id: UUID, payload: OutboxRetryRequest, db: Session = Depends(get_db)):
+def notification_failed(notification_id: UUID, payload: OutboxRetryRequest, db: Session = Depends(get_system_db)):
     result = mark_failed(db, notification_id, payload.error)
     if result is None:
         raise HTTPException(status_code=404, detail="Notification not found")
@@ -225,7 +232,7 @@ def notification_failed(notification_id: UUID, payload: OutboxRetryRequest, db: 
     tags=["internal integrations"],
     dependencies=[Depends(require_api_key)],
 )
-def claim_outbox_events(payload: OutboxClaimRequest, db: Session = Depends(get_db)):
+def claim_outbox_events(payload: OutboxClaimRequest, db: Session = Depends(get_system_db)):
     now = datetime.now(timezone.utc)
     eligible = select(OutboxEvent).where(
         or_(
@@ -255,7 +262,7 @@ def claim_outbox_events(payload: OutboxClaimRequest, db: Session = Depends(get_d
     dependencies=[Depends(require_api_key)],
 )
 def complete_outbox_event(
-    event_id: UUID, payload: OutboxCompleteRequest, db: Session = Depends(get_db)
+    event_id: UUID, payload: OutboxCompleteRequest, db: Session = Depends(get_system_db)
 ):
     event = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update())
     if not event:
@@ -282,7 +289,7 @@ def complete_outbox_event(
     dependencies=[Depends(require_api_key)],
 )
 def retry_outbox_event(
-    event_id: UUID, payload: OutboxRetryRequest, db: Session = Depends(get_db)
+    event_id: UUID, payload: OutboxRetryRequest, db: Session = Depends(get_system_db)
 ):
     event = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update())
     if not event:
@@ -308,7 +315,7 @@ def retry_outbox_event(
 )
 def prepare_pending_booking(
     payload: PendingBookingRequest,
-    db: Session = Depends(get_db),
+    db: Session = Depends(salon_db),
 ):
     try:
         booking = AppointmentCreate(
@@ -341,7 +348,7 @@ def prepare_pending_booking(
 def confirm_pending_booking(
     action_id: UUID,
     payload: PendingActionConfirmation,
-    db: Session = Depends(get_db),
+    db: Session = Depends(salon_db),
 ):
     try:
         return confirm_booking_action(
@@ -365,7 +372,7 @@ def confirm_pending_booking(
 def reject_pending_booking(
     action_id: UUID,
     payload: PendingActionConfirmation,
-    db: Session = Depends(get_db),
+    db: Session = Depends(salon_db),
 ):
     try:
         return reject_booking_action(
@@ -391,7 +398,7 @@ def _target_id(db: Session, payload) -> UUID:
 
 
 @app.post("/pending-actions/reschedule", tags=["appointment lifecycle"], dependencies=[Depends(require_api_key)])
-def prepare_pending_reschedule(payload: PendingRescheduleRequest, db: Session = Depends(get_db)):
+def prepare_pending_reschedule(payload: PendingRescheduleRequest, db: Session = Depends(salon_db)):
     try:
         return prepare_reschedule_action(db, payload.thread_id, _target_id(db, payload), payload.new_start_at)
     except DomainError as exc:
@@ -399,7 +406,7 @@ def prepare_pending_reschedule(payload: PendingRescheduleRequest, db: Session = 
 
 
 @app.post("/pending-actions/cancellation", tags=["appointment lifecycle"], dependencies=[Depends(require_api_key)])
-def prepare_pending_cancellation(payload: PendingCancellationRequest, db: Session = Depends(get_db)):
+def prepare_pending_cancellation(payload: PendingCancellationRequest, db: Session = Depends(salon_db)):
     try:
         return prepare_cancellation_action(db, payload.thread_id, _target_id(db, payload), payload.reason)
     except DomainError as exc:
@@ -407,7 +414,7 @@ def prepare_pending_cancellation(payload: PendingCancellationRequest, db: Sessio
 
 
 @app.post("/pending-actions/{action_id}/confirm-change", tags=["appointment lifecycle"], dependencies=[Depends(require_api_key)])
-def confirm_pending_change(action_id: UUID, payload: PendingActionConfirmation, db: Session = Depends(get_db)):
+def confirm_pending_change(action_id: UUID, payload: PendingActionConfirmation, db: Session = Depends(salon_db)):
     try:
         return confirm_appointment_action(db, action_id, payload.thread_id, payload.confirmation_token)
     except DomainError as exc:

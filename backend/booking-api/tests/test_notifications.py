@@ -3,10 +3,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
-from app.database import SessionLocal
+
 from app.models import Notification
 from app.schemas import valid_email
 from tests.test_sprint5 import PHONE, _catalog, _confirm, _slot
+from conftest import db_session
 
 
 def _book(client, headers, email="asha@example.com", days=9):
@@ -20,7 +21,7 @@ def _book(client, headers, email="asha@example.com", days=9):
 
 
 def _rows():
-    with SessionLocal() as db:
+    with db_session() as db:
         return sorted((n.kind, n.status, n.recipient) for n in db.scalars(select(Notification)))
 
 
@@ -54,7 +55,7 @@ def test_cancellation_replaces_unsent_mail_and_keeps_the_original_address(client
     _book(client, headers, email="other@example.com", days=12)
     response = client.post(f"/appointments/{first['booking_id']}/cancel", headers=headers, json={})
     assert response.status_code == 200
-    with SessionLocal() as db:
+    with db_session() as db:
         rows = sorted((n.kind, n.status, n.recipient) for n in db.scalars(
             select(Notification).where(Notification.appointment_id == first["booking_id"])))
     assert rows == [("CANCELLATION", "PENDING", "asha@example.com"),
@@ -71,7 +72,7 @@ def test_failed_send_is_retried_later_then_given_up(client, headers):
                              json={"error": "smtp down"}).json()
         assert result["status"] == ("PENDING" if attempt < 5 else "FAILED")
         assert _claim(client, headers) == []
-        with SessionLocal() as db:
+        with db_session() as db:
             row = db.get(Notification, message["id"])
             row.due_at = datetime.now(timezone.utc) - timedelta(seconds=1)
             db.commit()

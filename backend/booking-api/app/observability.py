@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from threading import Lock
 from uuid import uuid4
 
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -53,8 +54,13 @@ class RequestProtectionMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, *, default_limit: int = 60, default_window: int = 60,
                  mutation_limit: int = 20, chat_limit: int = 15,
                  max_body_bytes: int = 1_048_576, redis_url: str | None = None,
-                 redis_prefix: str = "booking-api"):
+                 redis_prefix: str = "booking-api",
+                 service_key: str | None = None, salon_limit=None):
         super().__init__(app)
+        self.service_key = service_key
+        # salon_limit(salon_id) -> that salon's own limit for changes, or None.
+        self.salon_limit = salon_limit
+        self._salon_limits: dict[str, tuple[float, int | None]] = {}
         self.default_limit = max(1, default_limit)
         self.default_window = max(1, default_window)
         self.mutation_limit = max(1, mutation_limit)
@@ -81,6 +87,20 @@ class RequestProtectionMiddleware(BaseHTTPMiddleware):
         if request.method in {"POST", "PATCH", "PUT", "DELETE"}:
             return "mutation", self.mutation_limit
         return "default", self.default_limit
+
+    async def _for_salon(self, request: Request, scope: str, limit: int) -> tuple[str, int]:
+        """Only our own services are believed about which salon they act for."""
+        salon = request.headers.get("x-salon-id", "")
+        key = request.headers.get("x-api-key", "")
+        if not (self.service_key and key == self.service_key and re.fullmatch(r"[0-9a-fA-F-]{36}", salon)):
+            return "", limit
+        if scope == "mutation" and self.salon_limit:
+            expires, own = self._salon_limits.get(salon, (0.0, None))
+            if expires <= time.monotonic():
+                own = await run_in_threadpool(self.salon_limit, salon)
+                self._salon_limits[salon] = (time.monotonic() + 30, own)
+            limit = own or limit
+        return f":{salon.lower()}", limit
 
     def _allow(self, key: str, now: float, limit: int) -> tuple[bool, int]:
         with self._lock:
@@ -128,7 +148,8 @@ class RequestProtectionMiddleware(BaseHTTPMiddleware):
                     # Never trust X-Forwarded-For here. Configure trusted-proxy handling explicitly at the edge.
                     api_key = request.headers.get("x-api-key", "")
                     principal = hashlib.sha256(api_key.encode()).hexdigest()[:16] if api_key else client_ip
-                    allowed, retry_after = await self._check(f"{scope}:{principal}:{client_ip}", limit)
+                    salon, limit = await self._for_salon(request, scope, limit)
+                    allowed, retry_after = await self._check(f"{scope}:{principal}:{client_ip}{salon}", limit)
                     if not allowed:
                         response = JSONResponse(
                             {"detail": "Rate limit exceeded. Please retry later.", "error_code": "RATE_LIMIT_EXCEEDED", "retryable": True, "correlation_id": correlation_id},

@@ -66,13 +66,14 @@
     },
     {
       "parameters": {
-        "fromEmail": "salon@example.com",
+        "fromEmail": "={{ '\"' + $('One At A Time').item.json.from_name + '\" <salon@example.com>' }}",
         "toEmail": "={{ $('One At A Time').item.json.to }}",
         "subject": "={{ $('One At A Time').item.json.subject }}",
         "emailFormat": "text",
         "text": "={{ $('One At A Time').item.json.text }}",
         "options": {
-          "appendAttribution": false
+          "appendAttribution": false,
+          "replyTo": "={{ $('One At A Time').item.json.reply_to }}"
         }
       },
       "id": "n4",

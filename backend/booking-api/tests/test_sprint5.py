@@ -7,18 +7,19 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import func, select
 
-from app.database import SessionLocal
+
 from app.models import Appointment, OutboxEvent, PendingAction, Service, Stylist
 from app.pending_actions import confirm_appointment_action
 from app.phone import normalize_phone, same_phone
 from app.services import DomainError
+from conftest import db_session
 
 TZ = ZoneInfo("Asia/Kolkata")
 PHONE = "9876500001"
 
 
 def _catalog():
-    with SessionLocal() as db:
+    with db_session() as db:
         service = db.scalar(select(Service).where(Service.name == "Classic Haircut"))
         stylist = db.scalar(select(Stylist).where(Stylist.email == "priya@style-studio.example"))
         return str(service.id), str(stylist.id)
@@ -125,7 +126,7 @@ def test_change_by_reference_and_phone(client, headers):
 
 def test_started_appointment_cannot_be_changed(client, headers):
     booked = _book(client, headers, _slot(9))
-    with SessionLocal() as db:
+    with db_session() as db:
         row = db.get(Appointment, UUID(booked["booking_id"]))
         row.start_at = datetime.now(TZ) - timedelta(hours=1)
         row.end_at = datetime.now(TZ)
@@ -143,14 +144,14 @@ def test_simultaneous_change_confirmations_apply_once(client, headers):
     barrier = Barrier(6)
 
     def confirm(_):
-        with SessionLocal() as db:
+        with db_session() as db:
             barrier.wait(timeout=15)
             return confirm_appointment_action(db, UUID(action["action_id"]), "sprint5-thread",
                                               action["confirmation_token"])["status"]
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         assert list(pool.map(confirm, range(6))) == ["EXECUTED"] * 6
-    with SessionLocal() as db:
+    with db_session() as db:
         events = db.scalar(select(func.count()).select_from(OutboxEvent).where(
             OutboxEvent.event_type == "APPOINTMENT_RESCHEDULED"))
     assert events == 1
@@ -165,6 +166,6 @@ def test_slot_taken_before_confirm_leaves_appointment_unchanged(client, headers)
     _book(client, headers, _slot(9, 14), thread="other-thread-99", phone="9876500002")
 
     assert _confirm(client, headers, action, path="confirm-change").status_code == 409
-    with SessionLocal() as db:
+    with db_session() as db:
         assert db.get(Appointment, UUID(first["booking_id"])).start_at == _slot(9)
         assert db.get(PendingAction, UUID(action["action_id"])).status == "PENDING"

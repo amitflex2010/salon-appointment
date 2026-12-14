@@ -11,9 +11,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from .config import settings
 from .phone import same_phone
 from .notifications import queue_notifications
+from .salons import current_salon
 from .models import (
     Service, Stylist, StaffService, StaffSchedule, StaffLeave,
-    Appointment, AppointmentService, Customer, SalonSetting, OutboxEvent, SalonHoliday
+    Appointment, AppointmentService, Customer, OutboxEvent, SalonHoliday
 )
 
 ACTIVE_STATUSES = ("PENDING", "CONFIRMED")
@@ -26,8 +27,11 @@ class DomainError(Exception):
 
 
 def get_timezone(db: Session) -> ZoneInfo:
-    row = db.get(SalonSetting, 1)
-    return ZoneInfo(row.timezone if row else settings.salon_timezone)
+    return ZoneInfo(current_salon(db).timezone)
+
+
+def is_holiday(db: Session, day: date) -> bool:
+    return db.scalar(select(SalonHoliday.day).where(SalonHoliday.day == day)) is not None
 
 
 def get_selected_services(db: Session, service_ids: list[UUID]) -> list[Service]:
@@ -66,7 +70,7 @@ def is_within_schedule(db: Session, stylist_id: UUID, start_at: datetime, end_at
     # POC supports appointments within one local calendar day.
     if local_start.date() != local_end.date():
         return False
-    if db.get(SalonHoliday, local_start.date()):
+    if is_holiday(db, local_start.date()):
         return False
     weekday = local_start.isoweekday()
     schedules = list(db.scalars(select(StaffSchedule).where(
@@ -188,7 +192,7 @@ def find_availability(db: Session, requested_date: date, service_ids: list[UUID]
     services = get_selected_services(db, service_ids)
     total_minutes, price, customer_minutes = service_totals(services)
     tz = get_timezone(db)
-    interval = db.get(SalonSetting, 1).slot_interval_minutes if db.get(SalonSetting, 1) else 30
+    interval = current_salon(db).slot_interval_minutes
 
     stylist_query = select(Stylist).where(Stylist.is_active.is_(True))
     if stylist_id:
@@ -196,7 +200,7 @@ def find_availability(db: Session, requested_date: date, service_ids: list[UUID]
     stylists = list(db.scalars(stylist_query.order_by(Stylist.name)))
 
     results = []
-    if requested_date > latest_bookable_date(db) or db.get(SalonHoliday, requested_date):
+    if requested_date > latest_bookable_date(db) or is_holiday(db, requested_date):
         return results
     earliest = earliest_bookable()
     for stylist in stylists:
@@ -236,7 +240,7 @@ def _appointment_event_payload(db: Session, appointment: Appointment, customer: 
         "booking_reference": appointment.booking_reference,
         "stylist_id": str(appointment.stylist_id),
         "stylist_name": stylist.name if stylist else None,
-        "calendar_id": stylist.google_calendar_id if stylist else None,
+        "calendar_id": current_salon(db).calendar_id,
         "calendar_event_id": appointment.calendar_event_id,
         "customer_name": customer.name,
         "customer_email": customer.email,
@@ -316,7 +320,7 @@ def create_appointment(db: Session, payload) -> Appointment:
             phone=payload.customer_phone,
             email=payload.customer_email,
         ).on_conflict_do_update(
-            index_elements=[Customer.phone],
+            index_elements=[Customer.salon_id, Customer.phone],
             set_={
                 "name": payload.customer_name,
                 # Preserve an existing email when the request omits one,

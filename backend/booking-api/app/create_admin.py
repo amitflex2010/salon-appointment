@@ -1,4 +1,9 @@
-"""Create a dashboard user or reset their password: python -m app.create_admin <username>"""
+"""Create the platform (super) administrator or reset their password:
+
+    python -m app.create_admin <username>
+
+Salon staff logins are made by that administrator on the Platform screen.
+"""
 import getpass
 import os
 import sys
@@ -7,7 +12,7 @@ from sqlalchemy import select
 
 from .admin import audit, hash_password
 from .database import SessionLocal
-from .models import AdminUser
+from .models import PlatformUser
 
 
 def main() -> None:
@@ -19,14 +24,15 @@ def main() -> None:
     if len(password) < 12:
         sys.exit("Password must be at least 12 characters")
     with SessionLocal() as db:
-        user = db.scalar(select(AdminUser).where(AdminUser.username == username))
+        user = db.scalar(select(PlatformUser).where(PlatformUser.username == username))
         if not user:
-            user = AdminUser(username=username)
+            user = PlatformUser(username=username)
             db.add(user)
         user.password_hash = hash_password(password)
-        audit(db, "cli", "admin.password_set", username)
+        user.must_change_password = False
+        audit(db, "cli", "platform.password_set", username)
         db.commit()
-    print(f"Admin user '{username}' is ready.")
+    print(f"Platform administrator '{username}' is ready.")
 
 
 if __name__ == "__main__":

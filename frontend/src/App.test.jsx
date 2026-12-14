@@ -4,12 +4,19 @@ import App from "./App.jsx";
 
 let sent;
 let replies;
+let salons;
+
+const salon = (id, name, more) => ({ id, name, timezone: "Asia/Kolkata", currency: "INR", chat_enabled: true, ...more });
+// Waits for the salon list to arrive.
+const start = () => act(async () => { render(<App />); });
 
 beforeEach(() => {
   sent = [];
   replies = [];
+  salons = [salon("s1", "The Style Studio")];
   sessionStorage.clear();
   vi.stubGlobal("fetch", async (url, options) => {
+    if (url === "/salons") return { ok: true, json: async () => salons };
     if (url === "/web/session") return { ok: true, json: async () => ({ session: "token" }) };
     sent.push(JSON.parse(options.body));
     const next = replies.shift() || { status: 200, body: { response: "ok", cards: [] } };
@@ -29,7 +36,7 @@ const pending = { action_type: "BOOK", summary: { customer_name: "Asha", service
 
 test("choosing a service and date asks for availability", async () => {
   reply({ cards: [{ type: "services", services: [{ name: "Classic Haircut", price: "500.00", duration_minutes: 45 }] }] });
-  render(<App />);
+  await start();
   await click("New booking");
   fireEvent.click(screen.getByRole("checkbox"));
   type("Date", "2026-12-18");
@@ -40,7 +47,7 @@ test("choosing a service and date asks for availability", async () => {
 
 test("picking a time collects details and never confirms by itself", async () => {
   reply({ cards: [{ type: "slots", slots: [{ stylist_name: "Priya", start_at: "2026-12-18T11:00:00+05:30" }] }] });
-  render(<App />);
+  await start();
   await click("New booking");
   await click(/11:00/);
   type("Name", "Asha");
@@ -55,7 +62,7 @@ test("only the Confirm button sends confirm_action", async () => {
   reply({ pending_action: pending });
   reply({ pending_action: pending });
   reply({ cards: [{ type: "receipt", action: "BOOK", booking_reference: "ABC1234567" }] });
-  render(<App />);
+  await start();
   await click("Service questions");
   type("Your message", "yes");
   await click("Send");
@@ -67,7 +74,7 @@ test("only the Confirm button sends confirm_action", async () => {
 
 test("declining is a button decision, not a sentence for the model to interpret", async () => {
   reply({ pending_action: pending });
-  render(<App />);
+  await start();
   await click("Service questions");
   await click("Don't do this");
   expect(sent[1].decline_action).toBe(true);
@@ -75,7 +82,7 @@ test("declining is a button decision, not a sentence for the model to interpret"
 });
 
 test("lookup form sends reference and phone for a cancellation", async () => {
-  render(<App />);
+  await start();
   await click("Cancel");
   type("Booking reference", "abc1234567");
   type("Phone used to book", "9876543210");
@@ -86,9 +93,33 @@ test("lookup form sends reference and phone for a cancellation", async () => {
 test("an unclear confirmation warns the customer and removes the button", async () => {
   reply({ pending_action: pending });
   reply({ outcome_unknown: true }, 504);
-  render(<App />);
+  await start();
   await click("Service questions");
   await click("Confirm");
   expect(screen.getByText(/couldn't confirm whether/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+});
+
+test("with several salons the customer picks one first, and the chat is for that salon", async () => {
+  salons = [salon("s1", "The Style Studio"), salon("s2", "Glow Salon")];
+  const bodies = [];
+  const answer = globalThis.fetch;
+  vi.stubGlobal("fetch", async (url, options) => {
+    if (url === "/web/session") bodies.push(JSON.parse(options.body));
+    return answer(url, options);
+  });
+  await start();
+  expect(screen.queryByLabelText("Your message")).toBeNull();
+  await click("Glow Salon");
+  await click("Service questions");
+  expect(bodies).toEqual([{ salon_id: "s2" }]);
+  await click("Change salon");
+  expect(screen.getByRole("button", { name: "The Style Studio" })).toBeTruthy();
+});
+
+test("a salon without chat says so", async () => {
+  salons = [salon("s1", "Quiet Salon", { chat_enabled: false })];
+  await start();
+  expect(screen.getByText(/isn't available for Quiet Salon/)).toBeTruthy();
+  expect(screen.queryByLabelText("Your message")).toBeNull();
 });

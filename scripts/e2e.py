@@ -25,6 +25,7 @@ ENV = {
     "POSTGRES_PASSWORD": "e2e-password", "POSTGRES_DB": "salon_db", "POSTGRES_USER": "salon_user",
     "API_KEY": KEY, "ADMIN_API_KEY": ADMIN_KEY, "TOKEN_SECRET": "e2e-token-secret",
     "OPENAI_API_KEY": "stub", "LLM_MODEL": "stub", "N8N_ENCRYPTION_KEY": "e2e-unused-n8n-key",
+    "SETTINGS_ENCRYPTION_KEY": "e2e-settings-key",
     "RATE_LIMIT_PER_MINUTE": "1000", "MUTATION_RATE_LIMIT_PER_MINUTE": "1000",
     "CHAT_RATE_LIMIT_PER_MINUTE": "1000", "WEB_CHAT_ENABLED": "true", "BOOKING_MAX_DAYS_AHEAD": "90",
     "BOOKING_MIN_NOTICE_MINUTES": "0", "CHANGE_CUTOFF_MINUTES": "0", "SALON_TIMEZONE": "Asia/Kolkata",
@@ -58,9 +59,14 @@ def step(name):
     print(f"-- {name}", flush=True)
 
 
-def journeys():
-    api_key, admin = {"X-API-Key": KEY}, {"X-Admin-Key": ADMIN_KEY}
-    session = call(f"{WEB}/web/session", {})["session"]
+PASSWORD = "e2e-long-password"
+
+
+def journeys(env_file):
+    [first] = call(f"{WEB}/salons")
+    salon = {"X-Salon-ID": first["id"]}
+    api_key, admin = {"X-API-Key": KEY, **salon}, {"X-Admin-Key": ADMIN_KEY, **salon}
+    session = call(f"{WEB}/web/session", {"salon_id": first["id"]})["session"]
 
     def chat(message, **decision):
         return call(f"{WEB}/web/chat", {"session": session, "message": message, **decision})
@@ -80,8 +86,8 @@ def journeys():
 
     step("services and availability")
     assert tool("list_services")["cards"][0]["type"] == "services"
-    service = next(s for s in call(f"{API}/services") if s["name"] == "Classic Haircut")
-    slots = call(f"{API}/availability?date={day}&service_ids={service['id']}")
+    service = next(s for s in call(f"{API}/services", headers=salon) if s["name"] == "Classic Haircut")
+    slots = call(f"{API}/availability?date={day}&service_ids={service['id']}", headers=salon)
     reply = tool("check_availability", date=str(day), service_ids=[service["id"]])
     assert reply["cards"][0]["type"] == "slots"
 
@@ -104,11 +110,11 @@ def journeys():
                 customer_phone=phone), "CANCEL")
 
     step("verify by email code, see history, delete data")
-    call(f"{WEB}/account/code", {"phone": phone, "email": email})
+    call(f"{WEB}/account/code", {"phone": phone, "email": email}, headers=salon)
     queued = call(f"{API}/internal/notifications/claim", {"batch_size": 50}, headers=api_key)["notifications"]
     mail = next(n for n in queued if n["kind"] == "VERIFICATION")
     code = re.search(r"\b\d{6}\b", mail["text"]).group()
-    token = call(f"{WEB}/account/verify", {"phone": phone, "email": email, "code": code})["token"]
+    token = call(f"{WEB}/account/verify", {"phone": phone, "email": email, "code": code}, headers=salon)["token"]
     auth = {"Authorization": f"Bearer {token}"}
     account = call(f"{WEB}/account/me", headers=auth)
     assert [a["booking_reference"] for a in account["past"]] == [reference]
@@ -117,12 +123,44 @@ def journeys():
 
     step("staff: holiday closes the day, reports and audit")
     call(f"{ADMIN}/admin/holidays", {"day": str(day), "name": "E2E"}, headers=admin)
-    assert call(f"{API}/availability?date={day}&service_ids={service['id']}") == []
+    assert call(f"{API}/availability?date={day}&service_ids={service['id']}", headers=salon) == []
     report = call(f"{ADMIN}/admin/reports?from={day}&to={day}", headers=admin)
     assert report["by_status"]["CANCELLED"] == 1, report
     assert call(f"{ADMIN}/admin/audit", headers=admin)[0]["action"] == "holiday.create"
 
+    step("super admin adds a second salon, which sees nothing of the first")
+    compose("exec", "-T", "-e", f"ADMIN_PASSWORD={PASSWORD}", "booking-api",
+            "python", "-m", "app.create_admin", "root", env_file=env_file)
+    token = call(f"{ADMIN}/platform/login", {"username": "root", "password": PASSWORD})["token"]
+    platform = {"Authorization": f"Bearer {token}"}
+    settings = {"name": "Glow Salon", "timezone": "Europe/London", "currency": "GBP",
+                "sender_name": "Glow", "openai_api_key": "stub"}
+    second = call(f"{ADMIN}/platform/salons", settings, headers=platform)["id"]
+    login = call(f"{ADMIN}/platform/salons/{second}/users", {"username": "owner"}, headers=platform)
+    staff = call(f"{ADMIN}/admin/login", {
+        "salon_id": second, "username": "owner", "password": login["temporary_password"]})
+    assert staff["must_change_password"]
+    auth = {"Authorization": f"Bearer {staff['token']}"}
+    call(f"{ADMIN}/admin/services", headers=auth, expect=(403,))
+    staff = call(f"{ADMIN}/admin/password", {
+        "current_password": login["temporary_password"], "new_password": PASSWORD}, headers=auth)
+    auth = {"Authorization": f"Bearer {staff['token']}"}
+    assert call(f"{ADMIN}/admin/services", headers=auth) == []
+    assert call(f"{ADMIN}/admin/customers", headers=auth) == []
+    call(f"{ADMIN}/admin/services", {"name": "Blow Dry", "category": "Hair", "duration_minutes": 30,
+                                     "price": 25}, headers=auth)
+
+    step("the second salon's chat offers only its own services")
+    other = call(f"{WEB}/web/session", {"salon_id": second})["session"]
+    reply = call(f"{WEB}/web/chat", {"session": other, "message": "CALL list_services {}"})
+    assert [s["name"] for s in reply["cards"][0]["services"]] == ["Blow Dry"], reply
+    reply = call(f"{WEB}/web/chat", {"session": other, "message": "CALL find_my_appointment " + json.dumps(
+        {"booking_reference": reference, "customer_phone": phone})})
+    assert reply["cards"] == [], "another salon's booking was shown"
+
     step("the public site exposes no admin API")
+    public_platform = call(f"{WEB}/platform/salons", headers=platform)
+    assert isinstance(public_platform, str)
     public = call(f"{WEB}/admin/services", headers=admin)
     assert isinstance(public, str) and "<div id=\"root\">" in public
     call(f"{WEB}/admin.html", expect=(404,))
@@ -150,7 +188,7 @@ def main():
             subprocess.run([sys.executable, "backend/ai-agent/evals/chat_eval.py", "--url", WEB],
                            cwd=ROOT, check=True)
         else:
-            journeys()
+            journeys(env_file)
             print("All journeys passed.")
     except BaseException:
         compose("logs", "--tail=40", "booking-api", "ai-agent", "mcp-server", env_file=env_file)

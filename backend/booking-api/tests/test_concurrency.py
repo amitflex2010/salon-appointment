@@ -10,16 +10,17 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 
-from app.database import SessionLocal
+
 from app.models import Appointment, Service, Stylist
 from app.schemas import AppointmentCreate
 from app.services import DomainError, create_appointment
+from conftest import db_session
 
 TZ = ZoneInfo("Asia/Kolkata")
 
 
 def _catalog():
-    with SessionLocal() as db:
+    with db_session() as db:
         service = db.scalar(select(Service).where(Service.name == "Classic Haircut"))
         stylist = db.scalar(select(Stylist).where(Stylist.email == "priya@style-studio.example"))
         assert service is not None, "Seed service Classic Haircut is required"
@@ -49,7 +50,7 @@ def _run_concurrently(payloads):
     barrier = Barrier(len(payloads))
 
     def worker(payload):
-        with SessionLocal() as db:
+        with db_session() as db:
             barrier.wait(timeout=15)
             try:
                 appointment = create_appointment(db, payload)
@@ -76,7 +77,7 @@ def test_concurrent_different_keys_for_same_slot_create_exactly_one_booking():
     assert sum(result[0] == "ok" for result in outcomes) == 1, outcomes
     assert sum(result == ("domain_error", 409) for result in outcomes) == 1, outcomes
 
-    with SessionLocal() as db:
+    with db_session() as db:
         count = db.scalar(select(func.count()).select_from(Appointment).where(
             Appointment.stylist_id == stylist_id,
             Appointment.start_at == start_at.astimezone(ZoneInfo("UTC")),
@@ -96,7 +97,7 @@ def test_concurrent_same_idempotency_key_returns_same_appointment():
     assert all(result[0] == "ok" for result in outcomes), outcomes
     assert len({result[1] for result in outcomes}) == 1, outcomes
 
-    with SessionLocal() as db:
+    with db_session() as db:
         count = db.scalar(select(func.count()).select_from(Appointment).where(
             Appointment.idempotency_key == payload.idempotency_key
         ))

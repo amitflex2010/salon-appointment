@@ -13,7 +13,7 @@ from sqlalchemy import select, or_, update
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import Appointment, AppointmentService, Customer, Notification, SalonSetting, Stylist
+from .models import Appointment, AppointmentService, Customer, Notification, Salon, Stylist
 
 logger = logging.getLogger("salon.notifications")
 
@@ -52,10 +52,17 @@ def queue_notifications(db: Session, appointment: Appointment, customer: Custome
                             recipient=recipient, due_at=remind_at))
 
 
+def _sender(salon: Salon) -> dict:
+    """All salons send from one address; each has its own name and reply address."""
+    # The name goes inside a quoted header value.
+    name = "".join(c for c in (salon.sender_name or salon.name) if c.isprintable() and c not in '"\\<>')
+    return {"from_name": name, "reply_to": salon.reply_to or ""}
+
+
 def _render(db: Session, notification: Notification, appointment: Appointment) -> dict:
-    salon = db.get(SalonSetting, 1)
-    salon_name = salon.name if salon else "The salon"
-    tz = ZoneInfo(salon.timezone if salon else settings.salon_timezone)
+    salon = db.get(Salon, notification.salon_id)
+    salon_name = salon.name
+    tz = ZoneInfo(salon.timezone)
     customer = db.get(Customer, appointment.customer_id)
     stylist = db.get(Stylist, appointment.stylist_id)
     services = list(db.scalars(select(AppointmentService.service_name).where(
@@ -74,7 +81,7 @@ def _render(db: Session, notification: Notification, appointment: Appointment) -
         f"When: {when} ({tz.key})",
         f"Services: {', '.join(services)}",
         f"Stylist: {stylist.name}",
-        f"Amount: INR {appointment.total_amount:.2f}",
+        f"Amount: {salon.currency} {appointment.total_amount:.2f}",
     ]
     if notification.kind != "CANCELLATION":
         lines += ["", "To change or cancel, chat with us and give this reference and your phone number."]
@@ -83,6 +90,7 @@ def _render(db: Session, notification: Notification, appointment: Appointment) -
         "id": str(notification.id),
         "kind": notification.kind,
         "to": notification.recipient,
+        **_sender(salon),
         "subject": f"{salon_name}: {subject}",
         "text": "\n".join(lines),
         "attempts": notification.attempts,
@@ -114,8 +122,10 @@ def claim_notifications(db: Session, batch_size: int, lease_seconds: int) -> lis
                 notification.status, notification.body = "SKIPPED", None
                 continue
             _lease(notification, now, lease_seconds)
+            salon = db.get(Salon, notification.salon_id)
             claimed.append({"id": str(notification.id), "kind": notification.kind, "to": notification.recipient,
-                            "subject": "Your salon verification code", "text": notification.body,
+                            **_sender(salon),
+                            "subject": f"Your {salon.name} verification code", "text": notification.body,
                             "attempts": notification.attempts})
             continue
         appointment = db.get(Appointment, notification.appointment_id)

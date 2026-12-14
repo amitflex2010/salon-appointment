@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { formatPrice, formatTime, salonDate } from "../format.js";
+import { formatMoney, formatTime, salonDate } from "../format.js";
 import { api } from "./api.js";
 import { Area, Bars, Donut } from "./charts.jsx";
 import { addDays, Problem, useData } from "./shared.jsx";
@@ -7,7 +7,7 @@ import { Avatar, Icon, Status } from "./ui.jsx";
 
 const utc = (day) => new Date(`${day}T00:00:00Z`);
 const part = (day, options) => new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", ...options }).format(utc(day));
-const money = (value) => formatPrice(value) || "₹0";
+const money = (value) => formatMoney(value || 0);
 
 /** First and last day of the chosen period, in the salon's calendar. */
 export function period(name, today = salonDate()) {

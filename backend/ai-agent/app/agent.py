@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 from app.date_utils import get_current_datetime
+from . import salon as salons
 from .config import settings
 from .cards import build_cards
 from .decisions import (CONFIRM_TOOLS, NOTHING_WAITING, PREPARE_TOOLS, REJECT_TOOL,
@@ -66,14 +67,20 @@ def find_pending_action(messages: list, now: datetime | None = None) -> dict | N
 
 
 def build_system_prompt(thread_id: str) -> str:
+    salon = salons.current.get()
     current_datetime = get_current_datetime()
+    offset = current_datetime.strftime("%z")
+    offset = f"{offset[:3]}:{offset[3:]}"
     today = current_datetime.date()
     tomorrow = today + timedelta(days=1)
     day_after_tomorrow = today + timedelta(days=2)
-    calendar = "\n".join(
-        f"- {day:%A} {day.isoformat()}"
-        for day in (today + timedelta(days=offset) for offset in range(14))
-    )
+    # The offset is listed per day: it changes with daylight saving in some salons.
+    lines = []
+    for ahead in range(14):
+        moment = current_datetime + timedelta(days=ahead)
+        zone = moment.strftime("%z")
+        lines.append(f"- {moment:%A} {moment.date().isoformat()} (UTC{zone[:3]}:{zone[3:]})")
+    calendar = "\n".join(lines)
 
     style = """
 WEB CHAT STYLE (this conversation):
@@ -83,11 +90,12 @@ WEB CHAT STYLE (this conversation):
 """ if thread_id.startswith("web-") else ""
 
     return f'''
-You are the conversational booking assistant for a salon.
+You are the conversational booking assistant for {salon.name}. You serve only this salon.
+PRICES are in {salon.currency}.
 
 CURRENT DATE: {today.isoformat()}
 CURRENT TIME: {current_datetime.strftime("%H:%M:%S")}
-TIMEZONE: Asia/Kolkata
+TIMEZONE: {salon.timezone}
 CALENDAR (use it for weekday names):
 {calendar}
 CURRENT CONVERSATION THREAD ID: {thread_id}
@@ -95,7 +103,7 @@ CURRENT CONVERSATION THREAD ID: {thread_id}
 DATE RULES:
 - Today is {today.isoformat()}, tomorrow is {tomorrow.isoformat()}, and the day after tomorrow is {day_after_tomorrow.isoformat()}.
 - Resolve relative dates using these values. Always pass YYYY-MM-DD to check_availability.
-- Interpret salon times in Asia/Kolkata and use ISO-8601 timestamps with +05:30.
+- Interpret salon times in {salon.timezone} and use ISO-8601 timestamps with that day's UTC offset from the calendar (today {offset}).
 
 BOOKING:
 - The chat window turns tool results into clickable choices. Call list_services each time the customer starts a booking or asks about services, and check_availability each time they give a date, even if you already have the data. Keep your text short and do not repeat long lists.
@@ -177,7 +185,8 @@ async def apply_decision(graph, config: dict, tools: list, message: str, approve
     if not prepared:
         await record(*repairs, human, AIMessage(content=NOTHING_WAITING))
     else:
-        call = decision_call(prepared, config["configurable"]["thread_id"], approve)
+        configurable = config["configurable"]
+        call = decision_call(prepared, configurable.get("booking_thread", configurable["thread_id"]), approve)
         # On record before it runs, so an interrupted confirmation is visible.
         await record(*repairs, human, AIMessage(content="", tool_calls=[call]))
         try:
@@ -193,6 +202,7 @@ async def apply_decision(graph, config: dict, tools: list, message: str, approve
 
 
 async def run_agent(
+    salon: salons.Salon,
     thread_id: str,
     message: str,
     confirm_action: bool,
@@ -205,10 +215,13 @@ async def run_agent(
     from langchain_openai import ChatOpenAI
     from langgraph.prebuilt import create_react_agent
 
+    salons.current.set(salon)
+    # The tool server learns the salon from this header. The model never sees or sets it.
     client = MultiServerMCPClient({
         "salon": {
             "transport": "streamable_http",
             "url": settings.mcp_server_url,
+            "headers": {"X-Salon-ID": salon.id},
         }
     })
 
@@ -227,9 +240,9 @@ async def run_agent(
         raise AgentDependencyError("MCP tool discovery failed") from exc
 
     model_kwargs: dict[str, Any] = {
-        "model": settings.llm_model,
+        "model": salon.llm_model or settings.llm_model,
         "temperature": settings.llm_temperature,
-        "api_key": settings.openai_api_key,
+        "api_key": salon.openai_api_key,
         "timeout": settings.llm_timeout_seconds,
         # Avoid hidden SDK retries around a tool-using agent turn. A retry of a
         # whole turn could replay a mutation after an ambiguous provider failure.
@@ -239,11 +252,13 @@ async def run_agent(
         model_kwargs["base_url"] = settings.openai_base_url
     model = ChatOpenAI(**model_kwargs)
 
-    config = {"configurable": {"thread_id": thread_id}}
+    # History and locks are kept per salon, so equal IDs in two salons never meet.
+    history = f"{salon.id}/{thread_id}"
+    config = {"configurable": {"thread_id": history, "booking_thread": thread_id}}
     # Set once the graph starts: from then on a confirmation turn may have mutated.
     started = False
     try:
-        async with thread_lock(thread_id):
+        async with thread_lock(history):
             graph = create_react_agent(
                 model,
                 select_tools(tools),

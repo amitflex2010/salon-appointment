@@ -1,34 +1,15 @@
 import { useEffect, useState } from "react";
-import { formatDate, formatDateTime, formatPrice, formatTime, salonDate } from "../format.js";
-import { api, saveToken, savedToken } from "./api.js";
+import {
+  currency, formatDate, formatDateTime, formatDay, formatPrice, formatTime, salonDate, salonInstant, setLocale,
+} from "../format.js";
+import { api, saveSession, savedSession } from "./api.js";
 import Dashboard from "./Dashboard.jsx";
-import { addDays, Problem, useData } from "./shared.jsx";
-import { Avatar, Icon, Status } from "./ui.jsx";
+import { ChangePassword, Login } from "./Login.jsx";
+import Platform from "./Platform.jsx";
+import { addDays, Field, Layout, Problem, Table, useData } from "./shared.jsx";
+import { Status } from "./ui.jsx";
 
-const USER = "salon.admin.user";
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const atSalon = (local) => `${local}:00+05:30`; // <input type="datetime-local"> in salon time
-
-function Table({ head, children, empty }) {
-  if (!children || children.length === 0) return <p>{empty || "Nothing to show."}</p>;
-  return (
-    <div className="scroll">
-      <table>
-        <thead><tr>{head.map((h) => <th key={h}>{h}</th>)}</tr></thead>
-        <tbody>{children}</tbody>
-      </table>
-    </div>
-  );
-}
-
-function Field({ label, ...props }) {
-  return (
-    <label className="field">
-      {label}
-      <input {...props} />
-    </label>
-  );
-}
 
 function Affected({ rows }) {
   if (!rows?.length) return null;
@@ -195,7 +176,7 @@ function ServiceForm({ service, onSave, onClose }) {
         <Field label="Category" required minLength={2} value={form.category} onChange={set("category")} />
         <Field label="Minutes" type="number" required min={1} max={600} value={form.duration_minutes} onChange={set("duration_minutes")} />
         <Field label="Buffer minutes" type="number" required min={0} max={120} value={form.buffer_minutes} onChange={set("buffer_minutes")} />
-        <Field label="Price (₹)" type="number" required min={0} step="0.01" value={form.price} onChange={set("price")} />
+        <Field label={`Price (${currency()})`} type="number" required min={0} step="0.01" value={form.price} onChange={set("price")} />
       </div>
       <Field label="Description" value={form.description || ""} onChange={set("description")} />
       <label><input type="checkbox" checked={form.is_active} onChange={set("is_active")} /> Offered to customers</label>
@@ -235,7 +216,7 @@ function ServicesTab() {
   );
 }
 
-const NEW_STYLIST = { name: "", email: "", phone: "", google_calendar_id: "", is_active: true };
+const NEW_STYLIST = { name: "", email: "", phone: "", is_active: true };
 
 function StylistEditor({ stylist, services, run, onCreated }) {
   const [form, setForm] = useState(stylist);
@@ -257,8 +238,8 @@ function StylistEditor({ stylist, services, run, onCreated }) {
 
   const saveDetails = async (event) => {
     event.preventDefault();
-    const { name, email, phone, google_calendar_id, is_active } = form;
-    const body = { name, email: email || null, phone: phone || null, google_calendar_id: google_calendar_id || null, is_active };
+    const { name, email, phone, is_active } = form;
+    const body = { name, email: email || null, phone: phone || null, is_active };
     const result = await change(stylist.id ? `/stylists/${stylist.id}` : "/stylists", stylist.id ? "PUT" : "POST", body);
     if (result && !stylist.id) onCreated(result.id);
   };
@@ -270,7 +251,7 @@ function StylistEditor({ stylist, services, run, onCreated }) {
 
   const addLeave = async (event) => {
     event.preventDefault();
-    const body = { starts_at: atSalon(leave.starts_at), ends_at: atSalon(leave.ends_at), reason: leave.reason || null };
+    const body = { starts_at: salonInstant(leave.starts_at), ends_at: salonInstant(leave.ends_at), reason: leave.reason || null };
     if (await change(`/stylists/${stylist.id}/leave`, "POST", body)) setLeave({ starts_at: "", ends_at: "", reason: "" });
   };
 
@@ -283,7 +264,6 @@ function StylistEditor({ stylist, services, run, onCreated }) {
           <Field label="Name" required minLength={2} value={form.name} onChange={set("name")} />
           <Field label="Email" type="email" value={form.email || ""} onChange={set("email")} />
           <Field label="Phone" value={form.phone || ""} onChange={set("phone")} />
-          <Field label="Google Calendar ID" value={form.google_calendar_id || ""} onChange={set("google_calendar_id")} />
         </div>
         <label><input type="checkbox" checked={form.is_active} onChange={set("is_active")} /> Takes bookings</label>
         <div className="actions"><button type="submit">Save details</button></div>
@@ -384,7 +364,7 @@ function HolidaysTab() {
         <Table head={["Day", "Name", ""]} empty="No upcoming holidays.">
           {data?.holidays.map((h) => (
             <tr key={h.day}>
-              <td>{formatDate(`${h.day}T12:00:00+05:30`)}</td>
+              <td>{formatDay(h.day)}</td>
               <td>{h.name}</td>
               <td><button type="button" className="link" onClick={() => run(() => api(`/holidays/${h.day}`, { method: "DELETE" }))}>Remove</button></td>
             </tr>
@@ -455,80 +435,73 @@ function AuditTab() {
   );
 }
 
-function Login({ onDone }) {
-  const [form, setForm] = useState({ username: "", password: "" });
-  const [error, setError] = useState("");
+function SettingsTab() {
+  const { data, error, run } = useData(() => api("/salon"), []);
+  const [calendar, setCalendar] = useState("");
+  const [saved, setSaved] = useState(false);
+  useEffect(() => { setCalendar(data?.calendar_id || ""); }, [data]);
   const submit = async (event) => {
     event.preventDefault();
-    try {
-      const { token, username } = await api("/login", { method: "POST", body: form });
-      saveToken(token);
-      sessionStorage.setItem(USER, username);
-      onDone();
-    } catch (problem) {
-      setError(problem.message);
-    }
+    setSaved(false);
+    setSaved(Boolean(await run(() => api("/salon", { method: "PUT", body: { calendar_id: calendar || null } }))));
   };
   return (
-    <main className="signin">
-      <form className="card" onSubmit={submit}>
-        <fieldset>
-          <legend>Salon admin</legend>
-          <Field label="Username" required autoComplete="username" value={form.username}
-                 onChange={(e) => setForm({ ...form, username: e.target.value })} />
-          <Field label="Password" type="password" required autoComplete="current-password" value={form.password}
-                 onChange={(e) => setForm({ ...form, password: e.target.value })} />
-          {error && <p role="alert">{error}</p>}
-          <div className="actions"><button type="submit">Sign in</button></div>
-        </fieldset>
-      </form>
-    </main>
+    <form className="card" onSubmit={submit}>
+      <h2>Google Calendar</h2>
+      <p>
+        All of this salon's bookings are written to one calendar. In Google Calendar, share that calendar with
+        the platform's Google account with "Make changes to events", then paste its Calendar ID here
+        (Settings → Integrate calendar).
+      </p>
+      <Field label="Calendar ID" value={calendar} maxLength={300} onChange={(e) => setCalendar(e.target.value)} />
+      <Problem text={error} />
+      {saved && <p role="status">Saved.</p>}
+      {data && !data.calendar_id && <p className="hint">No calendar yet, so bookings aren't copied to Google.</p>}
+      <div className="actions"><button type="submit">Save calendar</button></div>
+    </form>
   );
 }
 
 const TABS = {
   Dashboard: ["dashboard", Dashboard], Appointments: ["calendar", ScheduleTab], Clients: ["clients", CustomersTab],
   Stylists: ["scissors", StylistsTab], Services: ["services", ServicesTab], Holidays: ["holidays", HolidaysTab],
-  Reports: ["reports", ReportsTab], Activity: ["activity", AuditTab],
+  Reports: ["reports", ReportsTab], Activity: ["activity", AuditTab], Settings: ["settings", SettingsTab],
 };
 
-export default function Admin() {
-  const [signedIn, setSignedIn] = useState(() => Boolean(savedToken()));
+function SalonAdmin({ session, onSignOut }) {
   const [tab, setTab] = useState("Dashboard");
   const [range, setRange] = useState("week");
-  if (!signedIn) return <Login onDone={() => setSignedIn(true)} />;
+  // Dates and prices depend on the salon, so nothing renders before it is known.
+  const { data: salon, error } = useData(async () => {
+    const details = await api("/salon");
+    setLocale(details);
+    return details;
+  }, []);
+  if (!salon) return <main className="signin"><Problem text={error} />{!error && <p>Loading…</p>}</main>;
   const Current = TABS[tab][1];
-  const user = sessionStorage.getItem(USER) || "Admin";
   return (
-    <div className="admin">
-      <aside className="side">
-        <div className="logo">Salon<span>.</span></div>
-        <nav aria-label="Sections">
-          {Object.entries(TABS).map(([name, [icon]]) => (
-            <button type="button" key={name} aria-current={tab === name ? "page" : undefined} onClick={() => setTab(name)}>
-              <Icon name={icon} />{name}
-            </button>
-          ))}
-        </nav>
-      </aside>
-      <main className="main">
-        <header className="card bar">
-          <h1>{tab === "Dashboard" ? "Overview" : tab}</h1>
-          {tab === "Dashboard" && (
-            <select aria-label="Period" value={range} onChange={(e) => setRange(e.target.value)}>
-              <option value="week">This week</option>
-              <option value="month">This month</option>
-              <option value="30">Last 30 days</option>
-            </select>
-          )}
-          <div className="who">
-            <Avatar name={user} blue />
-            <div><strong>{user}</strong><small>Staff</small></div>
-            <button type="button" className="secondary" onClick={() => { saveToken(null); setSignedIn(false); }}>Sign out</button>
-          </div>
-        </header>
-        <Current {...(tab === "Dashboard" && { range, onOpen: setTab })} />
-      </main>
-    </div>
+    <Layout brand={salon.name} sections={TABS} tab={tab} onTab={setTab} title={tab === "Dashboard" ? "Overview" : tab}
+            user={session.username} role="Staff" onSignOut={onSignOut}
+            controls={tab === "Dashboard" && (
+              <select aria-label="Period" value={range} onChange={(e) => setRange(e.target.value)}>
+                <option value="week">This week</option>
+                <option value="month">This month</option>
+                <option value="30">Last 30 days</option>
+              </select>
+            )}>
+      <Current {...(tab === "Dashboard" && { range, onOpen: setTab })} />
+    </Layout>
   );
+}
+
+export default function Admin() {
+  const [session, setSession] = useState(savedSession);
+  const signOut = () => {
+    saveSession(null);
+    setSession(null);
+  };
+  if (!session) return <Login onDone={setSession} />;
+  if (session.mustChange) return <ChangePassword session={session} onDone={setSession} onSignOut={signOut} />;
+  if (session.kind === "platform") return <Platform session={session} onSignOut={signOut} />;
+  return <SalonAdmin key={session.salonId} session={session} onSignOut={signOut} />;
 }
