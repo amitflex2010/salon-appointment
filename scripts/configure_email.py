@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from email.utils import parseaddr
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -70,6 +71,9 @@ def main() -> None:
     if env.get("SMTP_USER") and not env.get("SMTP_PASSWORD"):
         sys.exit("SMTP_USER is set, so SMTP_PASSWORD is needed too")
 
+    address = parseaddr(env["SMTP_FROM"])[1]
+    if "@" not in address or "'" in address:
+        sys.exit("SMTP_FROM must be an email address")
     header = header_credential()
     import_json("credentials", [{
         "id": SMTP_ID, "name": SMTP_NAME, "type": "smtp",
@@ -90,11 +94,13 @@ def main() -> None:
             credentials["httpHeaderAuth"] = header
         if "smtp" in credentials:
             credentials["smtp"] = {"id": SMTP_ID, "name": SMTP_NAME}
-            node["parameters"]["fromEmail"] = env["SMTP_FROM"]
+            # All salons send from this one address, each under its own name.
+            node["parameters"]["fromEmail"] = (
+                "={{ '\"' + $('One At A Time').item.json.from_name + '\" <" + address + ">' }}")
     import_json("workflow", [flow])
     docker("exec", N8N, "n8n", "publish:workflow", f"--id={WORKFLOW_ID}")
     docker("restart", N8N)
-    print(f"Email workflow published: {env['SMTP_HOST']}:{env['SMTP_PORT']}, from {env['SMTP_FROM']}.")
+    print(f"Email workflow published: {env['SMTP_HOST']}:{env['SMTP_PORT']}, from {address}, under each salon's name.")
 
 
 if __name__ == "__main__":

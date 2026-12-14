@@ -2,14 +2,15 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, func
-from app.database import SessionLocal
+
 from app.models import Service, Stylist, Appointment, PendingAction
+from conftest import db_session
 
 TZ = ZoneInfo("Asia/Kolkata")
 
 
 def _catalog():
-    with SessionLocal() as db:
+    with db_session() as db:
         service = db.scalar(select(Service).where(Service.name == "Classic Haircut"))
         stylist = db.scalar(select(Stylist).where(Stylist.email == "priya@style-studio.example"))
         return str(service.id), str(stylist.id)

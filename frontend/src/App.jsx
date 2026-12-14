@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import Account from "./Account.jsx";
 import { forgetSession, sendMessage } from "./api.js";
 import { AppointmentCard, ConfirmCard, ReceiptCard, ServicesCard, SlotsCard } from "./components/Cards.jsx";
+import { setLocale } from "./format.js";
 
 const HISTORY = "salon.history";
+const CHOSEN = "salon.chosen";
 const GREETING = {
   from: "bot",
   text: "Hello! I can book, check, move or cancel a salon appointment, and answer questions about our services.",
@@ -16,9 +18,9 @@ const LOOKUPS = {
   check: { label: "Check appointment", say: "Please show my appointment" },
 };
 
-function load() {
+function load(key) {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(HISTORY));
+    const saved = JSON.parse(sessionStorage.getItem(key));
     if (saved?.messages?.length) return saved;
   } catch {
     // Unreadable history just means a fresh start.
@@ -55,8 +57,10 @@ function LookupForm({ kind, disabled, onSend, onClose }) {
   );
 }
 
-export default function App() {
-  const [state, setState] = useState(load);
+function Chat({ salon, onChangeSalon }) {
+  // Each salon keeps its own conversation.
+  const history = `${HISTORY}.${salon.id}`;
+  const [state, setState] = useState(() => load(history));
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [lookup, setLookup] = useState(null);
@@ -66,7 +70,7 @@ export default function App() {
   const { messages, pending, changing } = state;
 
   useEffect(() => {
-    sessionStorage.setItem(HISTORY, JSON.stringify({ ...state, messages: state.messages.slice(-60) }));
+    sessionStorage.setItem(history, JSON.stringify({ ...state, messages: state.messages.slice(-60) }));
   }, [state]);
 
   useEffect(() => {
@@ -84,13 +88,13 @@ export default function App() {
     setBusy(true);
     setLookup(null);
     add({ from: "user", text });
-    const result = await sendMessage(text, decision);
+    const result = await sendMessage(salon.id, text, decision);
     if (result.reply) {
       const { response, pending_action: next, cards = [] } = result.reply;
       const finished = cards.some((card) => card.type === "receipt");
       add({ from: "bot", text: response, cards }, { pending: next || null, ...(finished && { changing: null }) });
     } else if (result.expired) {
-      forgetSession();
+      forgetSession(salon.id);
       setState({ messages: [GREETING, { from: "notice", text: result.notice }], pending: null, changing: null });
     } else {
       add({ from: "notice", text: result.notice }, result.clearPending ? { pending: null } : undefined);
@@ -100,7 +104,7 @@ export default function App() {
   }
 
   const restart = () => {
-    forgetSession();
+    forgetSession(salon.id);
     setLookup(null);
     setState({ messages: [GREETING], pending: null, changing: null });
   };
@@ -144,21 +148,26 @@ export default function App() {
       <div className="shell">
       <header className="topbar">
         <div>
-          <span className="brand">Salon.</span>
+          <span className="brand">{salon.name}</span>
           <h1>Salon booking assistant</h1>
         </div>
         <span className="actions">
           <button type="button" className="link" onClick={() => setAccount(!account)}>
             {account ? "Back to chat" : "My account"}
           </button>
-          {!account && (
+          {!account && salon.chat_enabled && (
             <button type="button" className="link" onClick={restart} disabled={busy}>New conversation</button>
+          )}
+          {onChangeSalon && (
+            <button type="button" className="link" onClick={onChangeSalon} disabled={busy}>Change salon</button>
           )}
         </span>
       </header>
 
       <div className="body">
-      {account ? <Account /> : <>
+      {account ? <Account salon={salon} /> : !salon.chat_enabled ? (
+        <p className="notice msg">Online booking chat isn't available for {salon.name} yet. Please contact the salon.</p>
+      ) : <>
 
       <div className="log" role="log" aria-live="polite">
         {messages.map((message, index) => (
@@ -202,6 +211,67 @@ export default function App() {
       </form>
       </>}
       </div>
+      </div>
+    </main>
+  );
+}
+
+function remembered() {
+  try {
+    return JSON.parse(sessionStorage.getItem(CHOSEN));
+  } catch {
+    return null;
+  }
+}
+
+/** One address for every salon: the customer picks theirs first. */
+export default function App() {
+  const [salon, setSalon] = useState(remembered);
+  const [salons, setSalons] = useState(null);
+  const [problem, setProblem] = useState("");
+
+  const choose = (next) => {
+    if (next) sessionStorage.setItem(CHOSEN, JSON.stringify(next));
+    else sessionStorage.removeItem(CHOSEN);
+    setSalon(next);
+  };
+
+  useEffect(() => {
+    fetch("/salons")
+      .then(async (response) => {
+        if (!response.ok) throw new Error();
+        const list = await response.json();
+        setSalons(list);
+        const saved = remembered();
+        const current = list.find((s) => s.id === saved?.id) || (list.length === 1 ? list[0] : null);
+        choose(current);
+      })
+      .catch(() => setProblem("I couldn't reach the salons. Please check your connection and reload."));
+  }, []);
+
+  if (salon) {
+    setLocale(salon);
+    return <Chat key={salon.id} salon={salon} onChangeSalon={salons?.length > 1 ? () => choose(null) : null} />;
+  }
+  return (
+    <main className="chat">
+      <div className="shell">
+        <header className="topbar"><div><h1>Salon booking assistant</h1></div></header>
+        <div className="body">
+          {problem && <p role="alert" className="card">{problem}</p>}
+          {!salons && !problem && <p>Loading…</p>}
+          {salons && (
+            <section className="card">
+              <h2>Choose your salon</h2>
+              {salons.length === 0 && <p>No salon is taking bookings yet.</p>}
+              <div className="salons">
+                {salons.map((s) => (
+                  <button type="button" key={s.id} className="secondary" onClick={() => choose(s)}>{s.name}</button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
       </div>
     </main>
   );

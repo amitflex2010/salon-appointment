@@ -8,6 +8,8 @@ from app import main
 from app.agent import AgentDependencyError, close_interrupted_tool_calls
 from app.state import ThreadBusyError, thread_lock
 
+SALON = "00000000-0000-0000-0000-000000000001"
+
 
 def ai_with_calls(*ids):
     return AIMessage(content="", tool_calls=[{"id": i, "name": "confirm_booking", "args": {}} for i in ids])
@@ -53,7 +55,7 @@ def test_chat_maps_state_errors(monkeypatch, error, status, outcome_unknown):
     response = TestClient(main.app).post(
         "/chat",
         headers={"X-API-Key": main.settings.api_key},
-        json={"thread_id": "salon-thread-006", "message": "Confirm", "confirm_action": True},
+        json={"salon_id": SALON, "thread_id": "salon-thread-006", "message": "Confirm", "confirm_action": True},
     )
     assert response.status_code == status
     assert response.json()["outcome_unknown"] is outcome_unknown

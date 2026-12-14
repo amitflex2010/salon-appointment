@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { formatDateTime } from "./format.js";
+import { formatDateTime, formatMoney } from "./format.js";
 
 const TOKEN = "salon.account";
 
-async function call(path, { method = "GET", body, token } = {}) {
+async function call(salonId, path, { method = "GET", body, token } = {}) {
   const response = await fetch(`/account${path}`, {
     method,
     headers: {
+      "X-Salon-ID": salonId,
       ...(body && { "Content-Type": "application/json" }),
       ...(token && { Authorization: `Bearer ${token}` }),
     },
@@ -19,7 +20,7 @@ async function call(path, { method = "GET", body, token } = {}) {
   throw error;
 }
 
-function SignIn({ onToken }) {
+function SignIn({ salonId, onToken }) {
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -33,10 +34,10 @@ function SignIn({ onToken }) {
     setError("");
     try {
       if (!sent) {
-        await call("/code", { method: "POST", body: { phone, email } });
+        await call(salonId, "/code", { method: "POST", body: { phone, email } });
         setSent(true);
       } else {
-        const { token } = await call("/verify", { method: "POST", body: { phone, email, code } });
+        const { token } = await call(salonId, "/verify", { method: "POST", body: { phone, email, code } });
         onToken(token);
       }
     } catch (problem) {
@@ -89,22 +90,23 @@ function Bookings({ title, rows, empty }) {
         <p key={a.booking_reference}>
           <strong>{formatDateTime(a.start_at)}</strong><br />
           {a.services.join(", ")} with {a.stylist_name}<br />
-          Reference {a.booking_reference} · {a.status.replace("_", " ").toLowerCase()} · ₹{a.total_amount}
+          Reference {a.booking_reference} · {a.status.replace("_", " ").toLowerCase()} · {formatMoney(a.total_amount)}
         </p>
       ))}
     </section>
   );
 }
 
-export default function Account() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN));
+export default function Account({ salon }) {
+  const key = `${TOKEN}.${salon.id}`;
+  const [token, setToken] = useState(() => sessionStorage.getItem(key));
   const [account, setAccount] = useState(null);
   const [stylists, setStylists] = useState([]);
   const [prefs, setPrefs] = useState({ preferred_stylist_id: "", notes: "", marketing_consent: false });
   const [message, setMessage] = useState("");
 
   const signOut = () => {
-    sessionStorage.removeItem(TOKEN);
+    sessionStorage.removeItem(key);
     setToken(null);
     setAccount(null);
   };
@@ -126,12 +128,12 @@ export default function Account() {
 
   useEffect(() => {
     if (!token) return;
-    sessionStorage.setItem(TOKEN, token);
-    call("/me", { token }).then(show).catch(fail);
-    call("/stylists").then(setStylists).catch(() => {});
+    sessionStorage.setItem(key, token);
+    call(salon.id, "/me", { token }).then(show).catch(fail);
+    call(salon.id, "/stylists").then(setStylists).catch(() => {});
   }, [token]);
 
-  if (!token) return <SignIn onToken={(value) => { setMessage(""); setToken(value); }} />;
+  if (!token) return <SignIn salonId={salon.id} onToken={(value) => { setMessage(""); setToken(value); }} />;
   if (!account) return <p>{message || "Loading…"}</p>;
 
   const save = async (event) => {
@@ -139,7 +141,7 @@ export default function Account() {
     setMessage("");
     try {
       const body = { ...prefs, preferred_stylist_id: prefs.preferred_stylist_id || null, notes: prefs.notes || null };
-      show(await call("/me", { method: "PATCH", body, token }));
+      show(await call(salon.id, "/me", { method: "PATCH", body, token }));
       setMessage("Preferences saved.");
     } catch (problem) {
       fail(problem);
@@ -149,7 +151,7 @@ export default function Account() {
   const erase = async () => {
     if (!window.confirm("Delete your details? Past bookings will no longer be linked to you. This cannot be undone.")) return;
     try {
-      await call("/me", { method: "DELETE", token });
+      await call(salon.id, "/me", { method: "DELETE", token });
       signOut();
       setMessage("");
     } catch (problem) {

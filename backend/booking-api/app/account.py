@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from . import tokens
 from .database import get_db
+from .salons import salon_db, use_salon
 from .models import (Appointment, Customer, CustomerProfile, Notification, OutboxEvent,
                      PendingAction, Stylist, VerificationCode)
 from .notifications import CODE_MINUTES
@@ -67,7 +68,7 @@ def _mine(customer_id: UUID, email: str):
 
 
 @router.post("/code", status_code=202)
-def request_code(payload: Identity, db: Session = Depends(get_db)):
+def request_code(payload: Identity, db: Session = Depends(salon_db)):
     now = datetime.now(timezone.utc)
     recent = db.scalar(select(func.count()).select_from(VerificationCode).where(
         VerificationCode.email == payload.email,
@@ -93,7 +94,7 @@ def request_code(payload: Identity, db: Session = Depends(get_db)):
 
 
 @router.post("/verify")
-def verify_code(payload: Verification, db: Session = Depends(get_db)):
+def verify_code(payload: Verification, db: Session = Depends(salon_db)):
     now = datetime.now(timezone.utc)
     record = db.scalar(
         select(VerificationCode)
@@ -109,13 +110,18 @@ def verify_code(payload: Verification, db: Session = Depends(get_db)):
     record.consumed_at = now
     customer = db.scalar(select(Customer).where(Customer.phone == payload.phone))
     db.commit()
-    token = tokens.issue("account", {"customer": str(customer.id), "email": payload.email}, SESSION_SECONDS)
+    claims = {"salon": str(db.info["salon_id"]), "customer": str(customer.id), "email": payload.email}
+    token = tokens.issue("account", claims, SESSION_SECONDS)
     return {"token": token, "expires_in": SESSION_SECONDS}
 
 
 def current(authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
     claims = tokens.read("account", tokens.bearer(authorization))
-    customer = db.get(Customer, UUID(claims["customer"])) if claims else None
+    # The salon comes from the signed token, never from the request.
+    if not claims or "salon" not in claims:
+        raise HTTPException(401, "Please verify again")
+    use_salon(db, UUID(claims["salon"]))
+    customer = db.get(Customer, UUID(claims["customer"]))
     # Erasing removes the email from every booking, which also ends the session.
     if not customer or not db.scalar(_mine(customer.id, claims["email"]).limit(1)):
         raise HTTPException(401, "Please verify again")
@@ -141,7 +147,7 @@ def _account(db: Session, customer: Customer, email: str) -> dict:
 
 
 @router.get("/stylists")
-def stylist_names(db: Session = Depends(get_db)):
+def stylist_names(db: Session = Depends(salon_db)):
     """Names only, for the preference list: no contact details."""
     return [{"id": str(s.id), "name": s.name} for s in db.scalars(
         select(Stylist).where(Stylist.is_active.is_(True)).order_by(Stylist.name))]

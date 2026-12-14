@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -14,8 +16,13 @@ class Decision(BaseModel):
 
 
 class ChatRequest(Decision):
+    salon_id: UUID
     thread_id: str = Field(min_length=8, max_length=100)
     message: str = Field(min_length=1, max_length=8000)
+
+
+class WebSessionRequest(BaseModel):
+    salon_id: UUID
 
 
 class WebChatRequest(Decision):

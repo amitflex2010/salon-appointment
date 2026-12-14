@@ -69,10 +69,14 @@ class BookingApiClient:
         params: list[tuple[str, str]] | dict[str, str] | None = None,
         json_body: dict[str, Any] | None = None,
         authenticated: bool = True,
+        salon_id: str | None = None,
     ) -> dict[str, Any]:
         method = method.upper()
         request_id = str(uuid.uuid4())
-        headers = dict(self.headers) if authenticated else {}
+        # The key goes with every request for a salon: the API limits each salon separately.
+        headers = dict(self.headers) if authenticated or salon_id else {}
+        if salon_id:
+            headers["X-Salon-ID"] = salon_id
         headers["X-Correlation-ID"] = request_id
         headers["X-Request-ID"] = request_id
         url = f"{self.base_url}{path}"

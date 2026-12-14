@@ -7,14 +7,15 @@ from pathlib import Path
 from sqlalchemy import create_engine, inspect, text
 
 from app.database import Base
+from app.secrets_box import decrypt
 
 API = Path(__file__).parent.parent
 ROOT = API.parent.parent
 
 
-def _upgrade(url):
+def _upgrade(url, **env):
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=API, check=True,
-                   env={**os.environ, "DATABASE_URL": url}, capture_output=True, text=True)
+                   env={**os.environ, "DATABASE_URL": url, **env}, capture_output=True, text=True)
 
 
 def _fresh_database(name):
@@ -58,7 +59,12 @@ def test_existing_installation_upgrades_and_keeps_its_data():
             SELECT c.id, s.id, now() + interval '1 day', now() + interval '1 day 1 hour', 500
             FROM customers c, stylists s LIMIT 1;
         """)
-    _upgrade(url)
+    _upgrade(url, OPENAI_API_KEY="sk-from-env")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT contact_email FROM appointments")).scalar() == "old@example.com"
+        # The single salon became the first of many, and owns everything.
+        [salon] = connection.execute(text("SELECT id, name, openai_key_encrypted FROM salons")).all()
+        assert salon.name == "The Style Studio" and decrypt(salon.openai_key_encrypted) == "sk-from-env"
+        for table in ("appointments", "customers", "services", "stylists", "staff_services", "staff_schedules"):
+            assert connection.execute(text(f"SELECT DISTINCT salon_id FROM {table}")).scalars().all() == [salon.id]
     engine.dispose()

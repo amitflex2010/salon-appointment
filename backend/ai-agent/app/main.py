@@ -9,9 +9,10 @@ from fastapi.responses import JSONResponse
 
 from .agent import AgentDependencyError, AgentExecutionTimeout, run_agent
 from .config import settings
+from .salon import Salon, SalonNotFound, SalonUnavailable, fetch_salon
 from .state import ThreadBusyError, open_state, close_state, database_ready
-from .schemas import ChatRequest, ChatResponse, WebChatRequest
-from .web_session import issue_session, thread_for_session
+from .schemas import ChatRequest, ChatResponse, WebChatRequest, WebSessionRequest
+from .web_session import issue_session, read_session
 from .observability import RequestProtectionMiddleware, configure_json_logging
 
 configure_json_logging(settings.log_level)
@@ -31,11 +32,27 @@ app = FastAPI(title="Salon AI Agent", version="0.8.0", lifespan=lifespan)
 app.add_middleware(
     RequestProtectionMiddleware,
     default_limit=settings.rate_limit_per_minute,
-    mutation_limit=settings.chat_rate_limit_per_minute,
-    chat_limit=settings.chat_rate_limit_per_minute,
+    # A ceiling per address across all salons; each salon's own limit is applied below.
+    mutation_limit=settings.chat_rate_limit_per_minute * 20,
+    chat_limit=settings.chat_rate_limit_per_minute * 20,
     max_body_bytes=settings.max_request_body_bytes,
     redis_url=settings.redis_url,
 )
+# One salon using up its allowance must not stop the others.
+salon_limiter = RequestProtectionMiddleware(None, redis_url=settings.redis_url, redis_prefix="ai-agent-salon")
+
+
+async def open_salon(salon_id) -> Salon:
+    """The salon, if its chat can be used."""
+    try:
+        salon = await fetch_salon(salon_id)
+    except SalonNotFound:
+        raise HTTPException(status_code=404, detail="Salon not found")
+    except SalonUnavailable:
+        raise HTTPException(status_code=503, detail="The booking assistant is temporarily unavailable")
+    if not salon.openai_api_key:
+        raise HTTPException(status_code=409, detail="Chat is not available for this salon yet")
+    return salon
 
 
 @app.get("/health/live")
@@ -70,6 +87,12 @@ async def handle_turn(payload: ChatRequest, request: Request, response: Response
         correlation_id = str(uuid4())
 
     response.headers["X-Correlation-ID"] = correlation_id
+    salon = await open_salon(payload.salon_id)
+    limit = salon.chat_limit_per_minute or settings.chat_rate_limit_per_minute
+    allowed, retry_after = await salon_limiter._check(f"chat:{salon.id}", limit)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="The assistant is busy. Please try again in a minute.",
+                            headers={"Retry-After": str(retry_after)})
     logger.info(
         "Chat request started correlation_id=%s thread_id=%s confirm_action=%s",
         correlation_id, payload.thread_id, payload.confirm_action,
@@ -77,6 +100,7 @@ async def handle_turn(payload: ChatRequest, request: Request, response: Response
 
     try:
         reply = await run_agent(
+            salon=salon,
             thread_id=payload.thread_id,
             message=payload.message,
             confirm_action=payload.confirm_action,
@@ -152,15 +176,17 @@ def require_web_chat():
 
 
 @app.post("/web/session", dependencies=[Depends(require_web_chat)])
-async def web_session():
-    return {"session": issue_session()}
+async def web_session(payload: WebSessionRequest):
+    await open_salon(payload.salon_id)
+    return {"session": issue_session(payload.salon_id)}
 
 
 @app.post("/web/chat", response_model=ChatResponse, dependencies=[Depends(require_web_chat)])
 async def web_chat(payload: WebChatRequest, request: Request, response: Response):
-    thread_id = thread_for_session(payload.session)
-    if not thread_id:
+    session = read_session(payload.session)
+    if not session:
         raise HTTPException(status_code=401, detail="Session expired")
-    turn = ChatRequest(thread_id=thread_id, message=payload.message,
+    salon_id, thread_id = session
+    turn = ChatRequest(salon_id=salon_id, thread_id=thread_id, message=payload.message,
                        confirm_action=payload.confirm_action, decline_action=payload.decline_action)
     return await handle_turn(turn, request, response)

@@ -12,8 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .config import settings
-from .models import Appointment, AppointmentService, Customer, SalonSetting, Stylist
+from .models import Appointment, AppointmentService, Customer, Salon, Stylist
 
 
 def calendar_instruction(db: Session, appointment_id: UUID) -> dict:
@@ -23,17 +22,21 @@ def calendar_instruction(db: Session, appointment_id: UUID) -> dict:
     if not appointment or appointment.end_at <= datetime.now(timezone.utc):
         return {"action": "skip"}
 
+    salon = db.get(Salon, appointment.salon_id)
+    # Each salon has its own calendar. Without one nothing is written: the shared
+    # account's main calendar would mix every salon's customers together.
+    if not salon.calendar_id:
+        return {"action": "skip"}
     stylist = db.get(Stylist, appointment.stylist_id)
     target = {
-        "calendar_id": stylist.google_calendar_id or "primary",
+        "calendar_id": salon.calendar_id,
         # Google accepts caller-chosen IDs made of 0-9 and a-v; a UUID in hex qualifies.
         "event_id": appointment.calendar_event_id or appointment.id.hex,
     }
     if appointment.status == "CANCELLED":
         return {"action": "delete", **target}
 
-    salon = db.get(SalonSetting, 1)
-    zone = salon.timezone if salon else settings.salon_timezone
+    zone = salon.timezone
     customer = db.get(Customer, appointment.customer_id)
     services = ", ".join(db.scalars(select(AppointmentService.service_name).where(
         AppointmentService.appointment_id == appointment.id
@@ -46,7 +49,7 @@ def calendar_instruction(db: Session, appointment_id: UUID) -> dict:
         "action": "upsert",
         **target,
         "body": {
-            "summary": f"{services} - {customer.name} ({stylist.name})",
+            "summary": f"{salon.name}: {services} - {customer.name} ({stylist.name})",
             "description": (
                 f"Reference: {appointment.booking_reference}\n"
                 f"Customer: {customer.name}\nPhone: {customer.phone}"

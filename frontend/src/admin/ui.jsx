@@ -9,6 +9,7 @@ const PATHS = {
   holidays: "M12 3v2M12 19v2M3 12h2M19 12h2M6 6l1.5 1.5M16.5 16.5L18 18M6 18l1.500-1.500M16.500 7.500L18 6M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z",
   reports: "M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-8",
   activity: "M3 12h4l3-8 4 16 3-8h4",
+  settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4",
 };
 
 export function Icon({ name, size = 18 }) {

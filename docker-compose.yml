@@ -46,6 +46,11 @@ services:
       REMINDER_HOURS_BEFORE: ${REMINDER_HOURS_BEFORE:-24}
       TOKEN_SECRET: ${TOKEN_SECRET:-}
       ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:?Set SETTINGS_ENCRYPTION_KEY in .env}
+      SHARED_CALENDAR_ACCOUNT: ${SHARED_CALENDAR_ACCOUNT:-}
+      # Read once, when an existing single-salon database is upgraded: they become the first salon's.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -113,7 +118,8 @@ services:
     # No container_name, so the service can be scaled to several replicas.
     restart: unless-stopped
     environment:
-      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in .env}
+      # Each salon's OpenAI key is set on the Platform screen and fetched from here.
+      BOOKING_API_URL: http://booking-api:8000
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
       LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}

@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     token_secret: str | None = None
     # Lets scripts use the admin API. Unset means dashboard logins only.
     admin_api_key: str | None = None
+    # Encrypts the OpenAI keys salons store. Losing it means entering them again.
+    settings_encryption_key: str | None = None
+    # The Google account shared by all salons: its own calendar is refused.
+    shared_calendar_account: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

@@ -5,15 +5,16 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
 
-from app.database import SessionLocal, engine
+from app.database import engine
 from app.models import Appointment, Customer, Notification, Service, Stylist
+from conftest import db_session
 
 TZ = ZoneInfo("Asia/Kolkata")
 PHONE, MINE, OTHER = "+919876500002", "asha@example.com", "someone@example.com"
 
 
 def _book(client, headers, email, days, key, hour=11):
-    with SessionLocal() as db:
+    with db_session() as db:
         service = db.scalar(select(Service).where(Service.name == "Classic Haircut"))
         stylist = db.scalar(select(Stylist).where(Stylist.email == "priya@style-studio.example"))
     day = datetime.now(TZ).date() + timedelta(days=days)
@@ -55,7 +56,7 @@ def test_code_unlocks_only_bookings_made_with_that_email(client, headers):
     account = client.get("/account/me", headers=auth).json()
     assert [a["booking_reference"] for a in account["upcoming"]] == [mine["booking_reference"]]
     # A sent code is neither kept nor reusable.
-    with SessionLocal() as db:
+    with db_session() as db:
         assert db.scalar(select(Notification.body).where(Notification.kind == "VERIFICATION")) is None
     assert client.post("/account/verify", json={"phone": PHONE, "email": MINE, "code": code}).status_code == 401
 
@@ -109,7 +110,7 @@ def test_deletion_erases_one_identity_and_keeps_the_other(client, headers):
     client.post(f"/appointments/{mine['id']}/cancel", headers=headers, json={})
     assert client.delete("/account/me", headers=auth).status_code == 200
     assert client.get("/account/me", headers=auth).status_code == 401
-    with SessionLocal() as db:
+    with db_session() as db:
         assert db.scalar(select(Customer.name).where(Customer.phone == PHONE)) == "Asha"
         assert db.get(Appointment, mine["id"]).contact_email is None
 
@@ -120,7 +121,7 @@ def test_deleting_the_last_identity_anonymises_the_customer(client, headers):
     auth, *_ = _sign_in(client, headers)
     client.post(f"/appointments/{mine['id']}/cancel", headers=headers, json={})
     assert client.delete("/account/me", headers=auth).status_code == 200
-    with SessionLocal() as db:
+    with db_session() as db:
         customer = db.scalar(select(Customer))
         assert customer.name == "Deleted customer" and customer.phone != PHONE and customer.email is None
 
@@ -129,7 +130,7 @@ def test_a_later_booking_without_email_is_not_mailed_to_the_stored_address(clien
     _clear_codes()
     _book(client, headers, OTHER, 3, "account-key-1")
     second = _book(client, headers, None, 4, "account-key-2")
-    with SessionLocal() as db:
+    with db_session() as db:
         assert db.scalars(select(Notification).where(Notification.appointment_id == second["id"])).all() == []
 
 
@@ -148,7 +149,7 @@ def _expire_leases():
 
 
 def _status(notification_id):
-    with SessionLocal() as db:
+    with db_session() as db:
         return db.get(Notification, notification_id).status
 
 

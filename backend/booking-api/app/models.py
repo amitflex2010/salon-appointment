@@ -2,27 +2,59 @@ import secrets
 import uuid
 from sqlalchemy import (
     String, Boolean, Integer, Numeric, DateTime, Date, Time, SmallInteger,
-    ForeignKey, Text, UniqueConstraint, CheckConstraint, func, text
+    ForeignKey, Text, UniqueConstraint, CheckConstraint, FetchedValue, func, text
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB, ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from .database import Base
 
 
-class Customer(Base):
+class SalonOwned:
+    """Filled in by the database from the session's salon; see database.py."""
+    salon_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), server_default=FetchedValue())
+
+
+class Salon(Base):
+    __tablename__ = "salons"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
+    name: Mapped[str] = mapped_column(String(160))
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata")
+    currency: Mapped[str] = mapped_column(String(3), default="INR")
+    slot_interval_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    sender_name: Mapped[str | None] = mapped_column(String(120))
+    reply_to: Mapped[str | None] = mapped_column(String(255))
+    calendar_id: Mapped[str | None] = mapped_column(String(300))
+    openai_key_encrypted: Mapped[str | None] = mapped_column(Text)
+    llm_model: Mapped[str | None] = mapped_column(String(80))
+    chat_limit_per_minute: Mapped[int | None] = mapped_column(Integer)
+    booking_limit_per_minute: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PlatformUser(Base):
+    __tablename__ = "platform_users"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
+    username: Mapped[str] = mapped_column(String(60), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(200))
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Customer(SalonOwned, Base):
     __tablename__ = "customers"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
     name: Mapped[str] = mapped_column(String(150))
     email: Mapped[str | None] = mapped_column(String(255))
-    phone: Mapped[str] = mapped_column(String(20), unique=True)
+    phone: Mapped[str] = mapped_column(String(20))
     staff_notes: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class Service(Base):
+class Service(SalonOwned, Base):
     __tablename__ = "services"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
-    name: Mapped[str] = mapped_column(String(150), unique=True)
+    name: Mapped[str] = mapped_column(String(150))
     category: Mapped[str] = mapped_column(String(80))
     description: Mapped[str | None] = mapped_column(Text)
     duration_minutes: Mapped[int] = mapped_column(Integer)
@@ -31,16 +63,15 @@ class Service(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
 
 
-class Stylist(Base):
+class Stylist(SalonOwned, Base):
     __tablename__ = "stylists"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
     name: Mapped[str] = mapped_column(String(150))
-    email: Mapped[str | None] = mapped_column(String(255), unique=True)
+    email: Mapped[str | None] = mapped_column(String(255))
     phone: Mapped[str | None] = mapped_column(String(20))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
-    google_calendar_id: Mapped[str | None] = mapped_column(Text)
 
-class StaffService(Base):
+class StaffService(SalonOwned, Base):
     __tablename__ = "staff_services"
 
     stylist_id: Mapped[uuid.UUID] = mapped_column(
@@ -55,7 +86,7 @@ class StaffService(Base):
         primary_key=True
     )
 
-class StaffSchedule(Base):
+class StaffSchedule(SalonOwned, Base):
     __tablename__ = "staff_schedules"
 
     __table_args__ = (
@@ -83,7 +114,7 @@ class StaffSchedule(Base):
     is_working: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
 
 
-class StaffLeave(Base):
+class StaffLeave(SalonOwned, Base):
     __tablename__ = "staff_leaves"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
     stylist_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stylists.id"))
@@ -92,7 +123,7 @@ class StaffLeave(Base):
     reason: Mapped[str | None] = mapped_column(String(255))
 
 
-class Appointment(Base):
+class Appointment(SalonOwned, Base):
     __tablename__ = "appointments"
     __table_args__ = (
         ExcludeConstraint(
@@ -110,7 +141,7 @@ class Appointment(Base):
     end_at: Mapped[object] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(20))
     total_amount: Mapped[object] = mapped_column(Numeric(10, 2))
-    idempotency_key: Mapped[str | None] = mapped_column(String(120), unique=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(120))
     cancellation_reason: Mapped[str | None] = mapped_column(Text)
     calendar_event_id: Mapped[str | None] = mapped_column(Text)
     # The email given for this booking. It alone unlocks the appointment in "My account".
@@ -120,7 +151,7 @@ class Appointment(Base):
     updated_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class AppointmentService(Base):
+class AppointmentService(SalonOwned, Base):
     __tablename__ = "appointment_services"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
     appointment_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("appointments.id"))
@@ -131,16 +162,7 @@ class AppointmentService(Base):
     price: Mapped[object] = mapped_column(Numeric(10, 2))
 
 
-class SalonSetting(Base):
-    __tablename__ = "salon_settings"
-    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
-    name: Mapped[str] = mapped_column(String(160))
-    timezone: Mapped[str] = mapped_column(String(64))
-    slot_interval_minutes: Mapped[int] = mapped_column(Integer)
-
-
-
-class OutboxEvent(Base):
+class OutboxEvent(SalonOwned, Base):
     __tablename__ = "outbox_events"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
     aggregate_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
@@ -155,7 +177,7 @@ class OutboxEvent(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
 
 
-class PendingAction(Base):
+class PendingAction(SalonOwned, Base):
     __tablename__ = "pending_actions"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
     thread_id: Mapped[str] = mapped_column(String(100))
@@ -173,7 +195,7 @@ class PendingAction(Base):
     updated_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class Notification(Base):
+class Notification(SalonOwned, Base):
     __tablename__ = "notifications"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
     # Empty for verification codes, which carry their own text in `body`.
@@ -192,7 +214,7 @@ class Notification(Base):
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class CustomerProfile(Base):
+class CustomerProfile(SalonOwned, Base):
     """Preferences belong to a verified phone and email pair, not to the phone alone."""
     __tablename__ = "customer_profiles"
     customer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("customers.id", ondelete="CASCADE"), primary_key=True)
@@ -203,7 +225,7 @@ class CustomerProfile(Base):
     consent_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
 
 
-class VerificationCode(Base):
+class VerificationCode(SalonOwned, Base):
     __tablename__ = "verification_codes"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
     phone: Mapped[str] = mapped_column(String(20))
@@ -218,20 +240,23 @@ class VerificationCode(Base):
 
 class SalonHoliday(Base):
     __tablename__ = "salon_holidays"
+    salon_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=FetchedValue())
     day: Mapped[object] = mapped_column(Date, primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
 
 
-class AdminUser(Base):
+class AdminUser(SalonOwned, Base):
     __tablename__ = "admin_users"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
-    username: Mapped[str] = mapped_column(String(60), unique=True)
+    username: Mapped[str] = mapped_column(String(60))
     password_hash: Mapped[str] = mapped_column(String(200))
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class AdminAudit(Base):
+class AdminAudit(SalonOwned, Base):
     __tablename__ = "admin_audit"
+    salon_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), server_default=FetchedValue())
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
     actor: Mapped[str] = mapped_column(String(60))
     action: Mapped[str] = mapped_column(String(60))

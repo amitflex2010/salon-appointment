@@ -8,14 +8,13 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
+from . import salon
 from .cards import tool_result
 
 PREPARE_TOOLS = {"prepare_booking", "prepare_reschedule", "prepare_cancellation"}
 CONFIRM_TOOLS = {"confirm_booking", "confirm_appointment_change"}
 REJECT_TOOL = "reject_booking"
-SALON_ZONE = ZoneInfo("Asia/Kolkata")
 
 NOTHING_WAITING = "There is nothing waiting for your approval, so I haven't changed anything."
 DECLINED = "Okay, I've dropped that request. Nothing has changed."
@@ -80,7 +79,7 @@ def decision_call(prepared: dict, thread_id: str, approve: bool) -> dict:
 def when(value: str | None) -> str:
     if not value:
         return "the requested time"
-    return datetime.fromisoformat(value).astimezone(SALON_ZONE).strftime("%A %d %B %Y at %I:%M %p")
+    return datetime.fromisoformat(value).astimezone(salon.current.get().zone).strftime("%A %d %B %Y at %I:%M %p")
 
 
 def decision_reply(message, approve: bool) -> str:
@@ -121,7 +120,7 @@ def review_text(prepared: dict) -> str:
     else:
         services = ", ".join(s.get("name", "") for s in summary.get("services", []))
         lead = (f"Book {services} with {summary.get('stylist')} on {when(summary.get('start_at'))} "
-                f"for {summary.get('customer_name')}, total INR {summary.get('total_amount')}.")
+                f"for {summary.get('customer_name')}, total {salon.current.get().currency} {summary.get('total_amount')}.")
     return f"{lead}\nNothing has changed yet. Please confirm to go ahead."
 
 

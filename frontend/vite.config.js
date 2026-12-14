@@ -9,6 +9,6 @@ export default defineConfig({
   plugins: [react()],
   build: { rollupOptions: { input: ["index.html", "admin.html"] } },
   // The patterns are anchored so /admin.html is served by Vite, not proxied.
-  server: { port: 3000, proxy: { "/web": agent, "^/account/": api, "^/admin/": api } },
+  server: { port: 3000, proxy: { "/web": agent, "^/account/": api, "^/admin/": api, "^/platform/": api, "^/salons$": api } },
   test: { environment: "jsdom" },
 });

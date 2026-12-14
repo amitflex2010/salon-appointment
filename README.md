@@ -22,7 +22,9 @@ Sprint 1 delivers the local backend foundation:
 cp .env.example .env
 ```
 
-Replace `POSTGRES_PASSWORD` and `API_KEY` with long random secrets. Then:
+Replace `POSTGRES_PASSWORD`, `API_KEY` and `SETTINGS_ENCRYPTION_KEY` with long random
+secrets. One installation serves many salons; see
+[docs/accounts-and-admin.md](docs/accounts-and-admin.md#several-salons). Then:
 
 ```bash
 docker compose up --build -d
@@ -46,8 +48,9 @@ docker compose up --build -d
 ## 3. Verify seed data
 
 ```bash
-curl http://localhost:8000/services
-curl http://localhost:8000/stylists
+curl http://localhost:8000/salons
+curl -H "X-Salon-ID: SALON_ID_FROM_ABOVE" http://localhost:8000/services
+curl -H "X-Salon-ID: SALON_ID_FROM_ABOVE" http://localhost:8000/stylists
 ```
 
 Expected seed:
@@ -81,12 +84,13 @@ The API uses the salon timezone (`Asia/Kolkata` by default), 30-minute slot incr
 
 ## 5. Create a booking
 
-Booking endpoints require `X-API-Key`. Replace the placeholders with actual IDs:
+Booking endpoints require `X-API-Key`, and `X-Salon-ID` to name the salon. Replace the placeholders with actual IDs:
 
 ```bash
 curl -X POST "http://localhost:8000/appointments" \
   -H "Content-Type: application/json" \
   -H "X-API-Key: YOUR_API_KEY_FROM_ENV" \
+  -H "X-Salon-ID: YOUR_SALON_ID" \
   -d '{
     "customer_name": "Amit",
     "customer_phone": "+919876543210",
@@ -106,6 +110,7 @@ curl -X POST "http://localhost:8000/appointments" \
 curl -X PATCH "http://localhost:8000/appointments/<APPOINTMENT_UUID>/reschedule" \
   -H "Content-Type: application/json" \
   -H "X-API-Key: YOUR_API_KEY_FROM_ENV" \
+  -H "X-Salon-ID: YOUR_SALON_ID" \
   -d '{"new_start_at":"2026-12-14T11:00:00+05:30"}'
 ```
 
@@ -113,6 +118,7 @@ curl -X PATCH "http://localhost:8000/appointments/<APPOINTMENT_UUID>/reschedule"
 curl -X POST "http://localhost:8000/appointments/<APPOINTMENT_UUID>/cancel" \
   -H "Content-Type: application/json" \
   -H "X-API-Key: YOUR_API_KEY_FROM_ENV" \
+  -H "X-Salon-ID: YOUR_SALON_ID" \
   -d '{"reason":"Customer requested cancellation"}'
 ```
 
