@@ -510,7 +510,19 @@ def reports(start: date = Query(alias="from"), end: date = Query(alias="to"),
         utilisation.append({"stylist": stylist.name, "booked_minutes": round(booked),
                             "available_minutes": round(available),
                             "percent": round(100 * booked / available, 1) if available else None})
+    kept = [a for a in rows if a.status not in ("CANCELLED", "NO_SHOW")]
+    by_hour: dict[int, int] = {}
+    by_day = {day: 0.0 for day in days}
+    for a in kept:
+        local = a.start_at.astimezone(tz)
+        by_hour[local.hour] = by_hour.get(local.hour, 0) + 1
+        by_day[local.date()] += float(a.total_amount)
     return {
+        "clients_total": db.scalar(select(func.count()).select_from(Customer).where(Customer.phone.not_like("del-%"))),
+        "active_services": db.scalar(select(func.count()).select_from(Service).where(Service.is_active.is_(True))),
+        "active_stylists": len(utilisation),
+        "by_hour": [{"hour": hour, "count": by_hour[hour]} for hour in sorted(by_hour)],
+        "by_day": [{"day": day.isoformat(), "revenue": value} for day, value in by_day.items()],
         "from": start.isoformat(), "to": end.isoformat(), "bookings": len(rows), "by_status": by_status,
         "revenue_completed": total("COMPLETED"), "revenue_expected": total("CONFIRMED", "PENDING"),
         "cancellation_percent": round(100 * by_status["CANCELLED"] / len(rows), 1) if rows else 0,

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest";
 import Account from "./Account.jsx";
 import Admin from "./admin/Admin.jsx";
+import { period } from "./admin/Dashboard.jsx";
 
 afterEach(() => {
   cleanup();
@@ -39,11 +40,28 @@ test("a code signs the customer in and shows their bookings", async () => {
   expect(me[1].headers.Authorization).toBe("Bearer t1");
 });
 
-test("the admin dashboard asks for a sign-in and then shows the schedule", async () => {
-  vi.stubGlobal("fetch", async (url) => (url === "/admin/login" ? answer({ token: "a1" }) : answer([])));
+test("the admin dashboard asks for a sign-in and then shows the overview", async () => {
+  const report = {
+    clients_total: 12, active_services: 5, active_stylists: 3, bookings: 4, revenue_completed: 500, revenue_expected: 900,
+    by_status: { CONFIRMED: 2, COMPLETED: 1, NO_SHOW: 0, CANCELLED: 1, PENDING: 0 },
+    by_hour: [{ hour: 11, count: 3 }], by_day: [{ day: "2026-12-14", revenue: 500 }, { day: "2026-12-15", revenue: 900 }],
+    utilisation: [],
+  };
+  vi.stubGlobal("fetch", async (url) => {
+    if (url === "/admin/login") return answer({ token: "a1", username: "owner" });
+    return answer(url.startsWith("/admin/reports") ? report : []);
+  });
   render(<Admin />);
   type("Username", "owner");
   type("Password", "correct horse battery");
   await click("Sign in");
+  expect(await screen.findByText("12")).toBeTruthy();
+  expect(screen.getByText("No bookings on this day.")).toBeTruthy();
+  await click("Appointments");
   expect(await screen.findByText("No bookings.")).toBeTruthy();
+});
+
+test("the week runs Monday to Sunday and the month to its last day", () => {
+  expect(period("week", "2026-12-20")).toEqual(["2026-12-14", "2026-12-20"]);
+  expect(period("month", "2027-02-09")).toEqual(["2027-02-01", "2027-02-28"]);
 });
