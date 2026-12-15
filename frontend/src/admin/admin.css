@@ -80,3 +80,30 @@ th { color: var(--muted); font-weight: 500; font-size: .75rem; }
 @media (max-width: 20rem) {
   .tiles { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Sign-in: brand panel with an illustration beside the form. */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.auth { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); min-height: 100dvh; background: var(--bg); }
+.hero { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: 1rem; padding: 2.5rem clamp(1.5rem, 5vw, 4rem); color: #fff;
+  background: radial-gradient(circle at 15% 10%, #3a45b8 0, transparent 45%), radial-gradient(circle at 90% 95%, #4a2d8f 0, transparent 40%), var(--brand); }
+.hero .logo { position: absolute; top: 1.75rem; left: clamp(1.5rem, 5vw, 4rem); padding: 0; font-size: 1.4rem; }
+.hero .art { width: min(100%, 32rem); height: auto; align-self: center; margin-top: 2rem; filter: drop-shadow(0 18px 30px rgba(10, 14, 70, .35)); }
+.hero h2 { margin: 0; font-size: clamp(1.5rem, 2.6vw, 2.1rem); line-height: 1.2; font-weight: 600; }
+.hero ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem; color: #d4d8fb; }
+.hero li { display: flex; align-items: center; gap: .6rem; }
+.hero li svg { flex: none; padding: .2rem; border-radius: 50%; width: 1.5rem; height: 1.5rem; background: rgba(255, 255, 255, .14); color: #ffa999; }
+.panel { display: grid; place-items: center; padding: 2rem 1.25rem; }
+.signin-form { width: min(100%, 25rem); padding: 2rem; gap: .35rem; box-shadow: 0 2px 4px rgba(35, 43, 145, .06), 0 18px 48px rgba(35, 43, 145, .12); }
+.signin-form h1 { margin: 0; font-size: 1.5rem; }
+.signin-form fieldset { display: flex; flex-direction: column; gap: .8rem; border: 0; padding: 0; margin: .9rem 0 0; min-width: 0; }
+.signin-form fieldset button[type="submit"] { padding: .7rem 1rem; font-size: .95rem; }
+
+@media (max-width: 860px) {
+  .auth { grid-template-columns: 1fr; min-height: auto; }
+  .hero { padding: 4.5rem 1.5rem 1.5rem; gap: .6rem; }
+  .hero .logo { top: 1.25rem; }
+  .hero .art { width: min(70%, 15rem); margin-top: 0; }
+  .hero ul { display: none; }
+  .panel { padding: 1.25rem 1rem 2.5rem; }
+  .signin-form { margin-top: -2rem; position: relative; }
+}

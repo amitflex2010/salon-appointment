@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { platformApi, request, saveSession } from "./api.js";
+import { AuthShell } from "./Hero.jsx";
 import { Field, Problem } from "./shared.jsx";
 
 const PLATFORM = "platform";
@@ -39,10 +40,12 @@ export function Login({ onDone }) {
   };
 
   return (
-    <main className="signin">
-      <form className="card" onSubmit={submit}>
+    <AuthShell>
+      <form className="card signin-form" onSubmit={submit}>
+        <h1>Welcome back</h1>
+        <p className="hint">Sign in to manage your salon.</p>
         <fieldset>
-          <legend>Salon admin</legend>
+          <legend className="sr-only">Salon admin</legend>
           <label className="field">
             Salon
             <select required value={salonId} onChange={(e) => setSalonId(e.target.value)}>
@@ -59,7 +62,7 @@ export function Login({ onDone }) {
           <button type="submit">Sign in</button>
         </fieldset>
       </form>
-    </main>
+    </AuthShell>
   );
 }
 
@@ -85,10 +88,12 @@ export function ChangePassword({ session, onDone, onSignOut }) {
   };
 
   return (
-    <main className="signin">
-      <form className="card" onSubmit={submit}>
+    <AuthShell>
+      <form className="card signin-form" onSubmit={submit}>
+        <h1>Choose your own password</h1>
+        <p className="hint">You signed in with a temporary password. Pick one only you know.</p>
         <fieldset>
-          <legend>Choose your own password</legend>
+          <legend className="sr-only">Choose your own password</legend>
           <Field label="Temporary password" type="password" required autoComplete="current-password"
                  value={form.current_password} onChange={set("current_password")} />
           <Field label="New password (12+ characters)" type="password" required minLength={12}
@@ -100,6 +105,6 @@ export function ChangePassword({ session, onDone, onSignOut }) {
           <button type="button" className="secondary" onClick={onSignOut}>Sign out</button>
         </fieldset>
       </form>
-    </main>
+    </AuthShell>
   );
 }
